@@ -2179,10 +2179,14 @@ local function paint(state)
         dbgText = dbgText .. string.format("  BMP %dKB", mem.luaBitmapsRamAvailable // 1024)
       end
     end
-    -- Protocol v2 (Task 2b): anchored directly off the window's own bottom
-    -- edge now (no more rail footprint to clear first -- theme.lua's own
-    -- DEBUG_DY comment).
-    lcd.drawText(Theme.DEBUG_X, H + Theme.DEBUG_DY, dbgText)
+    -- Anchored off the window's bottom edge, but ABOVE the status strip
+    -- when the strip lives down there (2026-08-05): before this the
+    -- overlay drew straight over the page name and readouts, which made
+    -- the one tool for watching live CMD/ARG values the hardest thing on
+    -- screen to read.
+    local dbgY = H + Theme.DEBUG_DY
+    if Theme.STRIP_AT_BOTTOM then dbgY = dbgY - Theme.STRIP_H end
+    lcd.drawText(Theme.DEBUG_X, dbgY, dbgText)
   end
 end
 

@@ -3716,4 +3716,36 @@ do
   Theme.applyScale(simWinW, simWinH)  -- restore this file's copy for later blocks
 end
 
+-- ---- Debug overlay clears the status strip (2026-08-05) -----------------
+-- The overlay is the one on-screen tool for watching live CMD/ARG values
+-- while pressing buttons, and it used to draw straight over the status
+-- strip once the strip moved to the bottom of the window.
+do
+  local oState = widgetDef.create()
+  oState.boot.state = "done"
+  oState.cfg.debugOverlay = true
+
+  local texts = {}
+  local prevDrawText = lcd.drawText
+  lcd.drawText = function(x, y, s, ...)
+    texts[#texts + 1] = { x = x, y = y, s = tostring(s) }
+    return prevDrawText(x, y, s, ...)
+  end
+  widgetDef.paint(oState)
+  lcd.drawText = prevDrawText
+
+  local dbg = nil
+  for _, t2 in ipairs(texts) do
+    if t2.s:find("CMD ", 1, true) and t2.s:find("ARG ", 1, true) then dbg = t2 end
+  end
+  t.ok(dbg ~= nil, "debug overlay: the CMD/ARG line is drawn when debugOverlay is on")
+
+  local stripTop = Theme.STRIP_AT_BOTTOM and (simWinH - Theme.STRIP_H) or 0
+  local stripBottom = stripTop + Theme.STRIP_H
+  t.ok(dbg.y < stripTop or dbg.y >= stripBottom,
+    "debug overlay: its text sits clear of the status strip band " ..
+    "(y=" .. tostring(dbg.y) .. " strip=" .. stripTop .. ".." .. stripBottom .. ")")
+  t.ok(dbg.y >= 0 and dbg.y < simWinH, "debug overlay: stays inside the window")
+end
+
 t.done()

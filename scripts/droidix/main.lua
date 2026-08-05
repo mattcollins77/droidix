@@ -154,6 +154,31 @@ local CFG_SAVE_DEBOUNCE_MS = 500
 -- configured -- see stateRenderFor below).
 local HOLD_CLASSIFY_MS = 400
 
+-- Stuck-hold watchdog (field bug, 2026-08-05, traced in the simulator with
+-- an event log): ETHOS delivers TOUCH_START -> TOUCH_END for a short tap,
+-- but once it classifies a press as a LONG gesture it emits TOUCH_LONG and
+-- then stops reporting that touch altogether -- the release NEVER arrives.
+-- A state hold waiting for TOUCH_END therefore stayed asserted on the wire
+-- indefinitely after the user let go: the button stayed lit and, far worse,
+-- the robot kept seeing the command. Since no ETHOS API exposes "is a finger
+-- still down", the only sound answer is a watchdog on touch ACTIVITY: any
+-- touch event refreshes the clock, and a hold whose touch has gone quiet for
+-- longer than this is released. A resting finger still jitters (TOUCH_MOVE),
+-- so a genuine hold keeps refreshing; a lifted finger goes silent and the
+-- band clears within this window.
+-- Must be LONGER than ETHOS's own long-press threshold (~1s, measured):
+-- between TOUCH_START and TOUCH_LONG a perfectly still finger generates no
+-- events at all, so a shorter window would cut a genuine press before the
+-- platform had even finished classifying it. Measured against that, 1.5s is
+-- the smallest safe value; it also bounds how long a released-but-unreported
+-- hold can linger on the wire.
+local HOLD_TOUCH_SILENCE_MS = 1500
+-- Absolute backstop, independent of events entirely: no single press may
+-- hold a command longer than this. Covers any other way the release could
+-- go missing (a crash mid-gesture, a firmware quirk this trace didn't
+-- reach). Deliberately generous -- it is a safety net, not the mechanism.
+local MAX_HOLD_MS = 8000
+
 -- Fix-wave finding 2 (Important): how long an optimistic state-engaged flip
 -- (endStateHold, above) is allowed to sit UNCONFIRMED (state.stateUnconfirmed
 -- true, feedbackBit configured, mask available but its bit still disagrees)
@@ -775,6 +800,7 @@ local function create()
                             -- the first one runs. Consulted by event() to
                             -- refuse all touches in a small widget zone.
     pressedId = nil,
+    lastTouchMs = 0,   -- clock of the most recent touch event (hold watchdog)
     cfgDirty = false,       -- settings-form edit pending a debounced save
     cfgLastEdit = 0,        -- nowMs() at the last edit; see CFG_SAVE_DEBOUNCE_MS
     -- v3 (2026-08-04-droidix-v3-header): sessionStart/state.status.sessionSec
@@ -1148,11 +1174,29 @@ local function acquireSources(state)
   end
 end
 
+-- Forward declaration: wakeup()'s hold watchdog (below) has to call this,
+-- and the touch-handling helpers it belongs with are defined much further
+-- down, after the layout and render code they depend on.
+local releaseStuckHold
+
 local function wakeup(state)
   tickClock()  -- advance the clock once per tick: real os.clock() deltas once trusted, TICK_MS fallback otherwise (see above)
 
   acquireSources(state)
   state.pipe:tick()
+
+  -- Stuck-hold watchdog (see HOLD_TOUCH_SILENCE_MS). ETHOS stops reporting a
+  -- touch once it becomes a long press, so a state hold can otherwise stay
+  -- asserted on the wire long after the user let go -- the robot would keep
+  -- acting on a command nobody is pressing.
+  if state.stateHoldId then
+    local now = nowMs()
+    local quietFor = now - (state.lastTouchMs or 0)
+    local heldFor = now - (state.stateHoldStartMs or now)
+    if quietFor > HOLD_TOUCH_SILENCE_MS or heldFor > MAX_HOLD_MS then
+      releaseStuckHold(state)
+    end
+  end
 
   if state.boot.state ~= "done" then
     local prev = state.boot.state
@@ -2281,7 +2325,25 @@ local function endStateHold(state)
   end
 end
 
+-- releaseStuckHold(state) -- ends a state hold the platform never told us
+-- about. Classified as a HOLD, never a tap: it does NOT flip
+-- state.stateEngaged, because the user's intent (how long they actually
+-- held) is exactly what went missing. Clearing the wire is the part that
+-- matters; the display follows the robot's ack, as it does for any hold.
+function releaseStuckHold(state)
+  if not state.stateHoldId then return end
+  state.pipe:holdEnd()
+  state.stateHoldId = nil
+  if state.pressedId then state.pressedId = nil end
+  lcd.invalidate()
+end
+
 local function event(state, category, value, x, y)
+  -- Any touch activity at all refreshes the hold watchdog's clock (see
+  -- HOLD_TOUCH_SILENCE_MS): TOUCH_MOVE from a resting finger is what keeps a
+  -- genuine hold alive once TOUCH_LONG has fired and ETHOS has otherwise
+  -- gone quiet about this touch.
+  if category == EVT_TOUCH then state.lastTouchMs = nowMs() end
   -- Task 5: small-zone tile mode (see paint()) has NO interactive regions at
   -- all -- paint() draws only the status strip and never rebuilds
   -- hitRegions while in this mode. Return false, UNCONSUMED, so ETHOS's own

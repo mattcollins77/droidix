@@ -186,8 +186,11 @@ guard gaps either side, and a wide idle zone in the middle that means "nothing
 pressed".
 
 - **Momentary** buttons pulse for 150 ms.
-- **State** buttons hold their band for as long as you hold the button; a quick
-  tap toggles instead, and the robot confirms by acknowledging over telemetry.
+- **State** buttons hold their band while you hold the button; a quick tap
+  toggles instead, and the robot confirms by acknowledging over telemetry.
+  (ETHOS stops reporting a touch once it becomes a long press and never sends
+  the release, so Droidix ends an unreported hold about 1.5 s after the last
+  touch event rather than leaving a command stuck on the wire.)
 - **Proportional** sliders map 0–100% onto the ARG channel.
 - **Telemetry comes back** over S.Port: a state-acknowledgement mask, 16 error
   flags, and any sensors you want shown in the status bar.

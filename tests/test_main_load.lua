@@ -3748,4 +3748,68 @@ do
   t.ok(dbg.y >= 0 and dbg.y < simWinH, "debug overlay: stays inside the window")
 end
 
+-- ---- A hold whose release is never reported (field bug, 2026-08-05) -----
+-- Traced on the real ETHOS event stream: a SHORT press gets
+-- TOUCH_START -> TOUCH_END, but once a press becomes a long gesture ETHOS
+-- emits TOUCH_LONG and then stops reporting that touch entirely -- no
+-- TOUCH_END, ever. The state hold therefore stayed asserted on the wire
+-- after the user let go, so the robot kept seeing the command. A watchdog
+-- on touch ACTIVITY releases it; these tests pin both halves.
+do
+  local hState = widgetDef.create()
+  hState.boot.state = "done"
+  navigateToPage(widgetDef, hState, "page3")  -- state-kind commands live here
+
+  local stateRegion = nil
+  for _, r in ipairs(hState.hitRegions) do
+    if r.cmd and r.cmd.kind == "state" then stateRegion = r end
+  end
+  t.ok(stateRegion ~= nil, "stuck-hold test: found a state button to press")
+
+  local cx = stateRegion.x + stateRegion.w // 2
+  local cy2 = stateRegion.y + stateRegion.h // 2
+  local cmdSrc = { lastValue = nil }
+  function cmdSrc:value(v) self.lastValue = v end
+
+  -- Press, then let ETHOS go silent exactly as it does after TOUCH_LONG:
+  -- no further events at all, just wakeup ticks.
+  widgetDef.event(hState, EVT_TOUCH, TOUCH_START, cx, cy2)
+  widgetDef.wakeup(hState)
+  sourceDefs.DroidixCmd.wakeup(cmdSrc)
+  t.ok(cmdSrc.lastValue ~= 0, "stuck-hold test: the band is asserted while held")
+  t.ok(hState.stateHoldId ~= nil, "stuck-hold test: a hold is in flight")
+
+  -- Tick past the silence window with no touch events (finger already lifted,
+  -- ETHOS just never said so).
+  for _ = 1, 90 do widgetDef.wakeup(hState) end   -- 90 * 20ms = 1800ms > the 1500ms window
+
+  t.ok(hState.stateHoldId == nil, "stuck-hold test: the watchdog ended the abandoned hold")
+  sourceDefs.DroidixCmd.wakeup(cmdSrc)
+  t.eq(cmdSrc.lastValue, 0, "stuck-hold test: the wire returns to idle -- the robot stops seeing the command")
+  t.ok(hState.pressedId == nil, "stuck-hold test: the button stops looking pressed")
+  t.ok(hState.stateEngaged[stateRegion.cmd.id] ~= true,
+    "stuck-hold test: an abandoned hold does NOT optimistically flip the state (that is tap-only)")
+end
+do
+  -- The watchdog must NOT cut a hold that is still being touched: any touch
+  -- event (a resting finger's TOUCH_MOVE) refreshes its clock.
+  local hState = widgetDef.create()
+  hState.boot.state = "done"
+  navigateToPage(widgetDef, hState, "page3")
+  local stateRegion = nil
+  for _, r in ipairs(hState.hitRegions) do
+    if r.cmd and r.cmd.kind == "state" then stateRegion = r end
+  end
+  local cx = stateRegion.x + stateRegion.w // 2
+  local cy2 = stateRegion.y + stateRegion.h // 2
+  widgetDef.event(hState, EVT_TOUCH, TOUCH_START, cx, cy2)
+  -- 1.2s of holding, with the odd touch event as a real finger produces.
+  for round = 1, 6 do
+    for _ = 1, 50 do widgetDef.wakeup(hState) end   -- 1000ms, inside the window
+    widgetDef.event(hState, EVT_TOUCH, TOUCH_START, cx, cy2)  -- stands in for TOUCH_MOVE
+  end
+  t.ok(hState.stateHoldId ~= nil,
+    "held-and-still-touching: the watchdog leaves a live hold alone while touch events keep arriving")
+end
+
 t.done()

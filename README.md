@@ -1,7 +1,6 @@
-# Droidix
+# Droidix for FrSky
 
-A touchscreen control console for your droid, running on the radio you already
-fly it with.
+A touchscreen control console for your droid.
 
 Droidix turns an FrSky transmitter into a proper performance panel: pages of
 labelled buttons for sounds, moves and moods, momentary and held states,

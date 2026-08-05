@@ -902,6 +902,16 @@
           <div class="field"><label for="set-batt-critical">Batt critical (V)</label><input id="set-batt-critical" type="number" step="0.1" /></div>
           <div class="field"><label for="set-batt-hyst">Batt hysteresis (V)</label><input id="set-batt-hyst" type="number" step="0.1" /></div>
         </div>
+        <div class="field">
+          <label for="set-hold-timeout">Hold timeout</label>
+          <select id="set-hold-timeout">
+            <option value="1500">1.5 seconds (commands stop soonest)</option>
+            <option value="3000">3 seconds</option>
+            <option value="5000">5 seconds</option>
+            <option value="10000">10 seconds (longest holds)</option>
+          </select>
+        </div>
+        <p class="hint-text">How long a held command keeps transmitting once the radio stops hearing from your finger. ETHOS never reports the release of a long press, so this is the only bound on a hold — shorter stops a released command sooner, longer allows longer holds.</p>
         <div class="checkbox-field"><input id="set-debug" type="checkbox" /><label for="set-debug">Debug overlay</label></div>
       </details>
       </div><!-- /pane-console -->

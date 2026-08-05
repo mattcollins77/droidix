@@ -684,6 +684,7 @@ export const defaults = {
   ],
   "debugOverlay": false,
   "errorLabels": [],
+  "holdTimeoutMs": 1500,
   "outlineBg": "card",
   "outlineWidth": "thin",
   "pageTitles": [],

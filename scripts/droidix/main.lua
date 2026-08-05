@@ -1193,7 +1193,14 @@ local function wakeup(state)
     local now = nowMs()
     local quietFor = now - (state.lastTouchMs or 0)
     local heldFor = now - (state.stateHoldStartMs or now)
-    if quietFor > HOLD_TOUCH_SILENCE_MS or heldFor > MAX_HOLD_MS then
+    -- cfg.holdTimeoutMs lets the user pick their own trade-off between
+    -- "a released command stops sooner" and "longer holds work"; an absent
+    -- or out-of-range value falls back to the built-in default.
+    local silence = state.cfg and state.cfg.holdTimeoutMs
+    if type(silence) ~= "number" or silence < 500 or silence > 15000 then
+      silence = HOLD_TOUCH_SILENCE_MS
+    end
+    if quietFor > silence or heldFor > MAX_HOLD_MS then
       releaseStuckHold(state)
     end
   end

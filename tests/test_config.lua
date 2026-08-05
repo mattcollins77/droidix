@@ -637,4 +637,18 @@ do
   t.eq(cfg9.debugOverlay, true, "ETHOS-style io: save -> load round-trips the edit")
 end
 
+-- Hold timeout (2026-08-05): the only bound on a held command, since ETHOS
+-- never reports the release of a long press. Present in defaults, and
+-- main.lua treats an out-of-range value as "use the built-in default".
+do
+  local dh = C.defaults()
+  t.eq(dh.holdTimeoutMs, 1500, "defaults carry a hold timeout")
+  -- Migration puts it onto an older file that predates the key.
+  local older = C.migrate({ version = 5, channels = { cmd = 7 } })
+  t.eq(older.holdTimeoutMs, 1500, "an older config gains the hold timeout on migrate")
+  -- A user-set value survives migration untouched.
+  local custom = C.migrate({ version = 5, holdTimeoutMs = 5000 })
+  t.eq(custom.holdTimeoutMs, 5000, "a user's own hold timeout is preserved")
+end
+
 t.done()

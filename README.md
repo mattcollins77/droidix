@@ -189,8 +189,12 @@ pressed".
 - **State** buttons hold their band while you hold the button; a quick tap
   toggles instead, and the robot confirms by acknowledging over telemetry.
   (ETHOS stops reporting a touch once it becomes a long press and never sends
-  the release, so Droidix ends an unreported hold about 1.5 s after the last
-  touch event rather than leaving a command stuck on the wire.)
+  the release, so a hold ends once the radio has heard nothing from your
+  finger for a while — 1.5 s by default, adjustable up to 10 s under
+  Console → Settings → Hold timeout. Longer allows longer holds; shorter
+  stops a released command sooner. For a state that should stay on
+  indefinitely, tap it rather than holding — a tap toggles and never times
+  out.)
 - **Proportional** sliders map 0–100% onto the ARG channel.
 - **Telemetry comes back** over S.Port: a state-acknowledgement mask, 16 error
   flags, and any sensors you want shown in the status bar.

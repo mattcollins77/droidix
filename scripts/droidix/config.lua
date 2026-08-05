@@ -82,6 +82,13 @@ function C.defaults()
     -- darkened wash of each button's OWN colour. Both validated against
     -- ui/theme.lua's own lists at paint time, same fall-back-to-default
     -- rule as buttonStyle.
+    -- How long a held command keeps transmitting after the radio stops
+    -- hearing from your finger (2026-08-05). ETHOS stops reporting a touch
+    -- once it becomes a long press and never sends the release, so this is
+    -- the only bound on a hold. Shorter = a released command stops sooner;
+    -- longer = longer holds are possible. Anything outside 500..15000 falls
+    -- back to main.lua's own default rather than being trusted.
+    holdTimeoutMs = 1500,
     outlineWidth = "thin",
     outlineBg = "card",
     bandOverrides = {},   -- command id -> percent, for field recalibration

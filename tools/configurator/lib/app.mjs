@@ -185,6 +185,7 @@ const el = {
   pageTabs: $("page-tabs"),
   inspectorTabs: $("inspector-tabs"),
   btnModelNew: $("btn-model-new"),
+  holdTimeout: $("set-hold-timeout"),
   deployScripts: $("deploy-scripts"),
   deployScriptsLabel: $("deploy-scripts-label"),
   deployModels: $("deploy-models"),
@@ -1555,6 +1556,9 @@ function wireSettingsForm() {
   bindNumber($("set-batt-critical"), () => state.cfg.batt.critical, (v) => (state.cfg.batt.critical = v));
   bindNumber($("set-batt-hyst"), () => state.cfg.batt.hyst, (v) => (state.cfg.batt.hyst = v));
   bindCheckbox($("set-debug"), () => !!state.cfg.debugOverlay, (v) => (state.cfg.debugOverlay = v));
+  bindSelect($("set-hold-timeout"),
+    () => String(state.cfg.holdTimeoutMs || 1500),
+    (v) => (state.cfg.holdTimeoutMs = Number(v)));
 
   // Button look (2026-08-05). Unlike every other setting here these change
   // what the CANVAS draws, so each one repaints rather than only marking

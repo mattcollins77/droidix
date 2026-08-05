@@ -1,0 +1,29 @@
+# macOS / editor noise
+.DS_Store
+
+# Compiled Lua and quarantined configs, both produced on the radio itself
+*.luac
+*.bad
+
+# Simulator storage: machine-local radio state (models, settings, whatever
+# the sim last wrote), pointed at by FrSky Suite's own "local simulator
+# directory" setting. Deploy targets live in here -- never project source.
+Ethos Simulator/
+
+# Playwright MCP's scratch output (screenshots/traces from driving the
+# configurator, see tests/e2e-notes.md) -- tool-generated, never source.
+.playwright-mcp/
+
+# Agent/editor workspace scaffolding
+.claude/
+.superpowers/
+
+# Vendored ETHOS LuaDoc: FrSky's own copyrighted documentation, kept locally
+# for offline API reference while developing. Useful to have, not ours to
+# redistribute -- fetch your own copy from the ETHOS Lua API docs.
+docs/luadoc-26.1.0-rc6/
+docs/luadoc/
+
+# Release bundles built for copying onto a radio
+droidix-radio/
+*.zip

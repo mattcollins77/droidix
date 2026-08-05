@@ -1,0 +1,984 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Droidix Configurator</title>
+<!--
+  Droidix visual configurator (Task 2, 2026-08-04-droidix-configurator).
+  DEV/SOURCE page: loads lib/app.mjs as a real ES module, which in turn
+  `import`s every other lib/*.mjs file directly -- this is the single
+  source of truth for both the page's markup/CSS and its module graph.
+
+  Chrome/Edge/Firefox all block ES module `import` when the page is opened
+  via a bare file:// URL (CORS on the synthetic file:// origin) -- so this
+  exact file only runs as-is over a local static server
+  (`python3 -m http.server` from the repo root, then open
+  tools/configurator/index.html). The double-click-to-open deliverable is
+  the SIBLING file ../configurator.html, built from this one (byte-for-byte
+  same body, same CSS) by build.mjs: `node tools/configurator/build.mjs`.
+  build.mjs concatenates every lib/*.mjs module (dependency order, see its
+  own MANIFEST) into one plain, non-module <script> (each module's
+  `export`s become properties of a per-module namespace object instead --
+  no bare `import`/`export` survives into the built file), and swaps the
+  the module script tag below for it (see build.mjs's own header comment
+  for the exact replacement rule). Edit UI markup
+  or logic in THIS file / lib/*.mjs; never hand-edit ../configurator.html
+  (tests/test_build_drift.mjs fails the suite if it ever drifts from a
+  fresh `node build.mjs` run -- regenerate and commit both after any
+  change here).
+-->
+<style>
+  :root {
+    color-scheme: dark;
+    --hull: #1a1d21;
+    --panel: #2a2f35;
+    --panel-hi: #3d444c;
+    --text: #e8ecef;
+    --text-dim: #8e99a3;
+    --accent: #e8842a;
+    --ok: #4caf6e;
+    --crit: #d9463c;
+    --blue: #2e67c8;
+    --border: #3d444c;
+  }
+  * { box-sizing: border-box; }
+  /* The `hidden` attribute is only a UA-stylesheet `display:none` -- any
+     author rule that sets `display` on the SAME element (e.g. `.field-row
+     { display: flex }` below, for #prop-mode-wrap/#prop-slot-wrap) wins
+     over it otherwise, since author styles always beat UA defaults
+     regardless of selector specificity. This blanket override makes
+     `el.xyz.hidden = true` (app.mjs's own convention throughout) actually
+     hide the element no matter what other layout class it also carries. */
+  [hidden] { display: none !important; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--hull);
+    color: var(--text);
+    font: 13px/1.4 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+    height: 100%;
+  }
+  #app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+  /* ---- Brand header (2026-08-05 redesign) ---------------------------
+     The chamfered plate is the signature: the same 45-degree corner cut the
+     console's own buttons wear, so the tool reads as part of the hardware
+     rather than a generic dark dashboard. Nothing else in the chrome is
+     chamfered -- one place to spend the boldness. */
+  #brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px 9px;
+    background: var(--panel);
+    border-bottom: 3px solid var(--accent);
+    flex: 0 0 auto;
+  }
+  #brand .spacer { flex: 1 1 auto; }
+  #brand-mark {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 5px 14px 5px 9px;
+    background: var(--hull);
+    /* the console's own corner cut */
+    clip-path: polygon(9px 0, 100% 0, 100% calc(100% - 9px), calc(100% - 9px) 100%, 0 100%, 0 9px);
+  }
+  #brand-mark svg { width: 22px; height: 22px; display: block; }
+  #brand-name {
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+  }
+  #brand-tag {
+    color: var(--text-dim);
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  /* ---- Context bar: model, page tabs, validity ---------------------- */
+  #context {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 7px 14px;
+    background: var(--hull);
+    border-bottom: 1px solid var(--border);
+    flex: 0 0 auto;
+    min-height: 40px;
+  }
+  #context .spacer { flex: 1 1 auto; }
+  #file-name { font-weight: 600; color: var(--text-dim); font-size: 12px; }
+
+  /* Page tabs sit directly above the console preview because that is what
+     they navigate -- they were a side panel, which put the console's own
+     page switcher three panels down a scrolling column. */
+  #page-tabs { display: flex; gap: 2px; }
+  #page-tabs button {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: var(--text-dim);
+    font: inherit;
+    font-size: 12px;
+    padding: 4px 12px;
+    cursor: pointer;
+  }
+  #page-tabs button:hover { color: var(--text); background: var(--panel); }
+  #page-tabs button[aria-current="true"] {
+    color: var(--text);
+    background: var(--panel);
+    border-color: var(--panel-hi);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  #page-tabs .count { color: var(--text-dim); font-size: 11px; margin-left: 6px; }
+
+  /* ---- Inspector tabs ---------------------------------------------- */
+  #inspector-tabs {
+    display: flex;
+    gap: 2px;
+    padding: 0 0 8px;
+    position: sticky;
+    top: 0;
+    background: var(--hull);
+    z-index: 2;
+  }
+  .itab {
+    flex: 1 1 auto;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text-dim);
+    font: inherit;
+    font-size: 12px;
+    padding: 6px 4px;
+    cursor: pointer;
+  }
+  .itab:hover { color: var(--text); }
+  .itab[aria-selected="true"] {
+    color: var(--text);
+    background: var(--panel-hi);
+    border-color: var(--panel-hi);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  .pane { display: flex; flex-direction: column; gap: 10px; }
+  /* A destructive secondary action states itself in the accent of risk
+     without competing with Deploy for attention -- outline, not filled. */
+  button.danger {
+    color: var(--crit);
+    background: transparent;
+    border-color: var(--crit);
+  }
+  button.danger:hover { background: rgba(217, 70, 60, 0.12); }
+
+  /* Narrow windows: stack the inspector under the console and let the page
+     scroll. Before this the two columns needed ~1200px and the window simply
+     clipped -- with nothing to scroll, the panels below were unreachable. */
+  @media (max-width: 1080px) {
+    html, body { height: auto; }
+    #app { height: auto; min-height: 100vh; }
+    #main { flex-direction: column; }
+    #canvas-wrap { overflow: visible; padding: 12px; }
+    #sidebar {
+      max-width: none;
+      width: 100%;
+      border-left: none;
+      border-top: 1px solid var(--border);
+      overflow-y: visible;
+    }
+    #context { flex-wrap: wrap; row-gap: 6px; }
+  }
+
+  /* Model switcher: a chip that always names what you are editing, and
+     opens the list of everything else you have set up. */
+  #model-menu { position: relative; }
+  #model-menu > summary {
+    list-style: none;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-weight: 600;
+  }
+  #model-menu > summary::-webkit-details-marker { display: none; }
+  #model-menu > summary::after { content: "▾"; color: var(--text-dim); font-size: 11px; }
+  #model-menu[open] > summary { border-color: var(--accent); }
+  #model-menu-body {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 20;
+    min-width: 280px;
+    padding: 8px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  }
+  #model-menu-list { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
+  #model-menu-list button {
+    text-align: left;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--text);
+    padding: 5px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+  }
+  #model-menu-list button:hover { background: var(--hull); }
+  #model-menu-list button[aria-current="true"] { border-color: var(--accent); }
+  #model-menu-list .model-meta { color: var(--text-dim); font-size: 11px; margin-left: 6px; }
+
+  #topbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    flex: 0 0 auto;
+  }
+  #topbar .spacer { flex: 1 1 auto; }
+  #file-name { font-weight: 600; }
+  #dirty-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    margin-left: 4px;
+    visibility: hidden;
+  }
+  #dirty-dot.dirty { visibility: visible; }
+  /* Model name field + I/O status + deploy-target link (Task 3: file I/O,
+     deploy, zip bundle). model-name is the editable field
+     fileio.mjs's cfgFilename()/deploy.mjs's buildBundleEntries() use for
+     Save's download name and the deploy/bundle cfg entry's own name --
+     prefilled from an opened file's name, freely editable afterward. */
+  #topbar .model-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  #model-name {
+    background: var(--hull);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 4px 6px;
+    font: inherit;
+    width: 11em;
+  }
+  #io-status {
+    font-size: 12px;
+    color: var(--text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 32em;
+  }
+  /* Trustworthy deploy (2026-08-05-droidix-deploy-trust), spec §5: Save's
+     silent download fallback used to read as "saved to the sim" -- the
+     loud "this did NOT update the sim" message gets a visually distinct
+     (amber, same family as #browser-note's warning tone) treatment rather
+     than blending into the same dim gray every other io-status message
+     uses, so it can't be missed at a glance. */
+  #io-status.warn { color: var(--accent); font-weight: 600; }
+  .link-btn {
+    background: none;
+    border: none;
+    color: var(--text-dim);
+    text-decoration: underline;
+    cursor: pointer;
+    padding: 0;
+    font: inherit;
+    font-size: 11px;
+  }
+  .link-btn:hover { color: var(--text); }
+  #browser-note {
+    flex: 0 0 auto;
+    padding: 6px 12px;
+    background: #3a2e1a;
+    color: #e8c48a;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+  }
+  /* Session autosave restore banner (2026-08-05-droidix-session-persist):
+     shown once at boot when an autosaved session was restored instead of
+     the default cfg -- deliberately a SEPARATE element from #statusbar
+     (reserved for cfg VALIDITY) and #io-status (transient per-action
+     feedback that gets overwritten constantly) -- see app.mjs's own
+     showSessionBanner() comment. Green-tinted (distinct from
+     #browser-note's amber warning tone) since this is informational, not a
+     degraded-capability warning. */
+  #session-banner {
+    flex: 0 0 auto;
+    padding: 6px 12px;
+    background: #16301f;
+    color: #9fe0b8;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  #session-banner .link-btn { color: inherit; opacity: 0.85; }
+  #session-banner .link-btn:hover { color: #fff; opacity: 1; }
+  /* Deploy confirmation dialog (trustworthy deploy,
+     2026-08-05-droidix-deploy-trust), spec §1: an IN-PAGE modal, always
+     shown before a Deploy write -- deliberately NOT window.confirm(), which
+     can't show a multi-line file plan or clickable "use this name" links.
+     app.mjs's own openDeployDialog()/renderDeployModal()/hideDeployModal()
+     own all the show/hide and content-fill logic; this is markup + look
+     only. */
+  #deploy-modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(10, 12, 14, 0.6);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 50;
+  }
+  #deploy-modal {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 18px 20px;
+    width: min(540px, 92vw);
+    max-height: 86vh;
+    overflow-y: auto;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  }
+  #deploy-modal h2 { margin: 0 0 12px; font-size: 15px; }
+  #deploy-modal-target { font-weight: 600; font-size: 14px; word-break: break-all; }
+  #deploy-modal-note { margin: 4px 0 12px; }
+  #deploy-modal-plan {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-bottom: 12px;
+    font-size: 12px;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  #deploy-modal-plan .plan-line {
+    padding: 4px 8px;
+    background: var(--hull);
+    border-radius: 4px;
+    word-break: break-all;
+  }
+  /* nest-warn: the "target contains a nested droidix/ folder" warning
+     (deployplan.mjs nestedDroidixNote) -- amber like #io-status.warn, and
+     back in the UI font: it's a sentence, not a file path. */
+  #deploy-modal-plan .plan-line.nest-warn {
+    color: var(--accent);
+    font-weight: 600;
+    font-family: inherit;
+    word-break: normal;
+  }
+  #deploy-modal-plan .plan-line.skip-note { opacity: 0.75; }
+  /* Model library rows + the deploy dialog's model checklist: one row per
+     model, name and filename on the left, summary on the right. */
+  #models-list, #deploy-models { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+  .model-row {
+    display: flex; align-items: center; gap: 8px;
+    padding: 5px 8px; background: var(--hull); border-radius: 4px; font-size: 12px;
+  }
+  .model-row.current { outline: 1px solid var(--accent); }
+  .model-row .model-name { font-weight: 600; }
+  .model-row .model-meta { color: var(--text-dim); font-size: 11px; }
+  .model-row .spacer { flex: 1 1 auto; }
+  .model-row button { font-size: 11px; padding: 2px 6px; }
+  #deploy-what { margin-bottom: 10px; }
+  #deploy-models-label { margin: 8px 0 4px; }
+  .deploy-row { display: flex; align-items: baseline; gap: 8px; margin-bottom: 2px; }
+  .deploy-row-label { color: var(--text-dim); font-size: 12px; }
+  #deploy-help { margin: 0 0 12px; }
+  #deploy-file-details { margin: 0 0 10px; }
+  #deploy-file-details > summary { cursor: pointer; color: var(--text-dim); font-size: 12px; }
+  #deploy-file-list {
+    display: flex; flex-direction: column; gap: 3px; margin-top: 6px;
+    font-size: 12px; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  #deploy-file-list .plan-line { padding: 4px 8px; background: var(--hull); border-radius: 4px; word-break: break-all; }
+  #deploy-help > summary { cursor: pointer; color: var(--text-dim); font-size: 12px; }
+  #deploy-help p { margin: 6px 0 0; }
+  #deploy-modal-existing-label { margin-bottom: 4px; }
+  #deploy-modal-existing {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 140px;
+    overflow-y: auto;
+  }
+  .existing-cfg-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    padding: 4px 8px;
+    background: var(--hull);
+    border-radius: 4px;
+    word-break: break-all;
+  }
+  .existing-cfg-row.mismatch { border: 1px solid var(--accent); }
+  .existing-cfg-row .current-tag { color: var(--text-dim); font-size: 11px; flex: 0 0 auto; }
+  #deploy-modal-actions { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+  #deploy-modal-actions .spacer { flex: 1 1 auto; }
+  button {
+    background: var(--panel-hi);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 6px 12px;
+    cursor: pointer;
+    font: inherit;
+  }
+  button:hover { background: #4a525b; }
+  button.primary { background: var(--accent); color: var(--hull); border-color: var(--accent); font-weight: 600; }
+  /* Destructive actions (delete an element, clear the library) share ONE
+     outline treatment -- stated in the colour of risk, never louder than
+     Deploy, which is the button people actually came to press. */
+  button.danger { background: transparent; color: var(--crit); border-color: var(--crit); }
+  /* Review finding (Task 2 follow-up): "Export/save disabled while
+     invalid" -- an explicit, visually obvious disabled treatment (dimmed +
+     no-pointer cursor + no hover swap) so a gated Save/Deploy/Download
+     button doesn't just look like a slightly-off-color enabled one against
+     this dark theme. */
+  button:disabled,
+  button:disabled:hover {
+    opacity: 0.4;
+    cursor: not-allowed;
+    background: var(--panel-hi);
+    color: var(--text-dim);
+    border-color: var(--border);
+  }
+  #main { display: flex; flex: 1 1 auto; min-height: 0; }
+  #canvas-wrap {
+    flex: 1 1 auto;
+    overflow: auto;
+    padding: 18px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+  }
+  #canvas {
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    cursor: default;
+    /* Shrink to fit a narrow window rather than forcing the page wide.
+       app.mjs's pointerPos() converts displayed pixels back to the
+       console's own coordinates, so editing stays exact at any size. */
+    max-width: 100%;
+    height: auto;
+  }
+  #sidebar {
+    flex: 1 1 auto;
+    min-width: 320px;
+    max-width: 420px;
+    overflow-y: auto;
+    padding: 12px;
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  section.panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px;
+  }
+  section.panel > h2 {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-dim);
+    margin: 0 0 8px;
+  }
+  .field { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
+  .field label { font-size: 11px; color: var(--text-dim); }
+  .field input[type="text"],
+  .field input[type="number"],
+  .field select {
+    background: var(--hull);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 5px 6px;
+    font: inherit;
+  }
+  .field-row { display: flex; gap: 8px; }
+  .field-row .field { flex: 1 1 0; }
+  .checkbox-field { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-bottom: 8px; }
+  #prop-empty { color: var(--text-dim); font-style: italic; }
+  #slot-grid {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 4px;
+    margin-bottom: 10px;
+  }
+  .slot-chip {
+    background: var(--hull);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 4px 2px;
+    text-align: center;
+    font-size: 10px;
+    cursor: pointer;
+    color: var(--text-dim);
+  }
+  .slot-chip.used { color: var(--hull); font-weight: 700; }
+  .slot-chip.dupe { outline: 2px solid var(--crit); }
+  .slot-chip:hover { outline: 1px solid var(--text); }
+  /* Feedback bit manager (protocol v2): same chip look as the slot grid, a
+     shorter 16-entry (0-15) grid instead of 64. */
+  #feedbackbit-grid {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 4px;
+  }
+  .hint-text { font-size: 11px; color: var(--text-dim); margin: 0 0 8px; }
+  #prop-image-size { font-size: 11px; color: var(--text-dim); }
+  #prop-image-name { font-size: 11px; color: var(--text-dim); word-break: break-all; }
+  /* Status readouts editor (addendum, spec §3b): one row per cfg.statusItems
+     entry -- source/label/format text fields + a header checkbox + remove
+     button, added/removed dynamically (unlike the fixed pages-panel rows). */
+  #status-items-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+  .status-item-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr auto auto;
+    gap: 4px;
+    align-items: center;
+  }
+  .status-item-row input[type="text"] {
+    background: var(--hull);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 4px 6px;
+    font: inherit;
+    font-size: 12px;
+    min-width: 0;
+  }
+  .status-item-row input.invalid { border-color: var(--crit); }
+  /* Error labels editor (protocol v2, spec §4): a fixed 16-row (bit 0-15)
+     list -- unlike statusItems, there's exactly one row per bit, never
+     added/removed, so this mirrors the pages-panel's "built once" rows. */
+  #error-labels-list { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; }
+  .error-label-row { display: flex; align-items: center; gap: 6px; }
+  .error-label-row .bit-num {
+    flex: 0 0 auto;
+    width: 1.6em;
+    text-align: right;
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .error-label-row input[type="text"] {
+    flex: 1 1 auto;
+    min-width: 0;
+    background: var(--hull);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 4px 6px;
+    font: inherit;
+    font-size: 12px;
+  }
+  #pages-list { display: flex; flex-direction: column; gap: 6px; }
+  .page-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 6px 8px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    cursor: pointer;
+  }
+  .page-row.active { border-color: var(--accent); }
+  .page-row .badge {
+    font-size: 10px;
+    color: var(--text-dim);
+    background: var(--hull);
+    border-radius: 3px;
+    padding: 2px 5px;
+    flex: 0 0 auto;
+  }
+  /* Editable tab names (Task 2 follow-up): a per-page title override,
+     prefilled with the effective title, empty placeholder showing the
+     built-in name -- looks like plain row text until focused. */
+  .page-title-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    background: transparent;
+    color: var(--text);
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 3px 6px;
+    font: inherit;
+    margin-right: 8px;
+  }
+  .page-title-input::placeholder { color: var(--text); opacity: 1; }
+  .page-title-input:hover,
+  .page-title-input:focus {
+    border-color: var(--border);
+    background: var(--hull);
+    outline: none;
+  }
+  details#panel-settings summary {
+    cursor: pointer;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-dim);
+  }
+  /* Validity now reads inline in the context bar (2026-08-05 redesign)
+     rather than as a full-width bar pinned to the bottom of the window --
+     it is a short status, not a region, and the page should end at the
+     console preview. */
+  #statusbar {
+    flex: 0 0 auto;
+    font-size: 12px;
+    cursor: default;
+    white-space: nowrap;
+  }
+  #statusbar.ok { color: var(--ok); }
+  #statusbar.error { color: var(--crit); cursor: pointer; }
+  #statusbar.error:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- Brand header (2026-08-05 redesign). The tool wears the artifact's own
+       geometry: the wordmark sits on a chamfered plate cut at 45 degrees,
+       exactly like the buttons it lays out, and the 3px caution line beneath
+       is the same identity line the radio's own status strip draws. -->
+  <header id="brand">
+    <div id="brand-mark" title="Droidix">
+      <svg viewBox="0 0 40 40" aria-hidden="true" focusable="false">
+        <circle cx="20" cy="20" r="18" fill="#8e99a3" />
+        <circle cx="20" cy="20" r="16" fill="#1a1d21" />
+        <circle cx="20" cy="18.5" r="7.5" fill="#2e67c8" />
+        <circle cx="20" cy="18.5" r="3.4" fill="#e8842a" />
+      </svg>
+      <span id="brand-name">Droidix</span>
+    </div>
+    <span id="brand-tag">Console configurator</span>
+    <div class="spacer"></div>
+    <input id="file-input" type="file" accept=".lua" hidden />
+    <input id="dir-input" type="file" webkitdirectory multiple hidden />
+    <button id="btn-open" type="button" title="Import a cfg_&lt;model&gt;.lua file">Import…</button>
+    <button id="btn-deploy" type="button" class="primary" title="Copy the Droidix program and your models to the radio or simulator">Update radio…</button>
+  </header>
+
+  <!-- Context bar: which model you're editing, which page the canvas shows,
+       and whether the config is valid -- the three things you need visible
+       at all times while laying out buttons. -->
+  <div id="context">
+    <!-- The model you are editing: named, switchable, and the single
+         source of truth for which cfg_<model>.lua a radio update writes.
+         The old free-text field silently retargeted that file; it lives on
+         hidden below, driven by this menu, so naming still has one owner. -->
+    <details id="model-menu">
+      <summary title="Switch model">
+        <span id="model-current">Untitled</span>
+        <span id="dirty-dot" title="Unsaved changes"></span>
+      </summary>
+      <div id="model-menu-body">
+        <div id="model-menu-list"></div>
+        <div class="field-row">
+          <button id="btn-model-new" type="button">New model…</button>
+          <button id="btn-model-rename" type="button">Rename…</button>
+        </div>
+      </div>
+    </details>
+    <input id="model-name" type="text" maxlength="48" hidden />
+    <span id="file-name" hidden>(unsaved)</span>
+    <nav id="page-tabs" aria-label="Console pages"></nav>
+    <div class="spacer"></div>
+    <span id="io-status" role="status"></span>
+    <span id="statusbar">Loading…</span>
+  </div>
+  <div id="browser-note" hidden></div>
+  <!-- Session autosave restore banner (2026-08-05-droidix-session-persist):
+       hidden by default; app.mjs's own showSessionBanner() reveals it at
+       boot only when an autosaved session was actually restored. -->
+  <div id="session-banner" hidden>
+    <span id="session-banner-text"></span>
+    <button id="session-discard" type="button" class="link-btn">Discard session</button>
+  </div>
+  <div id="main">
+    <div id="canvas-wrap">
+      <canvas id="canvas"></canvas>
+    </div>
+    <div id="sidebar">
+      <nav id="inspector-tabs" role="tablist" aria-label="Inspector">
+        <button type="button" role="tab" class="itab" data-pane="pane-element" aria-selected="true">Button</button>
+        <button type="button" role="tab" class="itab" data-pane="pane-layout" aria-selected="false">Layout</button>
+        <button type="button" role="tab" class="itab" data-pane="pane-console" aria-selected="false">Console</button>
+        <button type="button" role="tab" class="itab" data-pane="pane-models" aria-selected="false">Models</button>
+      </nav>
+
+      <div class="pane" id="pane-element">
+      <section class="panel" id="panel-property">
+        <p id="prop-empty">Click a button on the console to edit it, or click an empty cell to add one.</p>
+        <div id="prop-fields" hidden>
+          <div class="field">
+            <label for="prop-label">Label</label>
+            <input id="prop-label" type="text" maxlength="24" />
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="prop-kind">Kind</label>
+              <select id="prop-kind">
+                <option value="momentary">Momentary</option>
+                <option value="state">State</option>
+                <option value="proportional">Proportional</option>
+                <option value="label">Label</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="prop-color" id="prop-color-label">Color</label>
+              <select id="prop-color"></select>
+            </div>
+          </div>
+          <div class="field" id="prop-icon-wrap">
+            <label for="prop-icon">Icon</label>
+            <select id="prop-icon"></select>
+          </div>
+          <!-- Addendum 3 (custom image buttons, protocol v2): upload flow --
+               shows the recommended EXACT pixel size for this element's
+               current grid span (images.mjs's recommendedImageSize, computed
+               from the same geometry the button itself renders at), offers
+               Stretch-to-fit / Keep-aspect on import (images.mjs's
+               fitImportRect), resizes via an offscreen canvas, and stores
+               the PNG in-memory (state.images) -- see app.mjs's own
+               onImageFileChosen(). Hidden on kind=label (forbidden field). -->
+          <div class="field" id="prop-image-wrap">
+            <label>Image</label>
+            <div id="prop-image-size" class="hint-text"></div>
+            <div class="field-row" style="align-items:center; gap:6px;">
+              <select id="prop-image-mode" title="How to fit the source image onto the recommended canvas size">
+                <option value="keep-aspect">Keep aspect</option>
+                <option value="stretch">Stretch to fit</option>
+              </select>
+              <input id="prop-image-file" type="file" accept="image/*" hidden />
+              <button id="prop-image-upload" type="button">Upload…</button>
+              <button id="prop-image-clear" type="button" class="link-btn" hidden>Remove</button>
+            </div>
+            <div id="prop-image-name" class="hint-text"></div>
+          </div>
+          <div class="field-row" id="prop-slot-wrap">
+            <div class="field">
+              <label for="prop-slot" id="prop-slot-label">Slot (1-64)</label>
+              <input id="prop-slot" type="number" min="1" max="64" step="1" />
+            </div>
+          </div>
+          <!-- Protocol v2: feedbackBit (state kind only) -- optional int
+               0..15, unique. "(none)" = not wired to the S.Port ack mask
+               (the button still works, just always renders the
+               optimistic/unconfirmed seat-line style -- Global
+               Constraints). -->
+          <div class="field-row" id="prop-feedbackbit-wrap" hidden>
+            <div class="field">
+              <label for="prop-feedbackbit">Feedback bit (0-15)</label>
+              <select id="prop-feedbackbit"></select>
+            </div>
+          </div>
+          <div class="checkbox-field" id="prop-engaged-wrap" hidden>
+            <input id="prop-engaged" type="checkbox" />
+            <label for="prop-engaged">Preview: engaged (seat line) — not saved</label>
+          </div>
+          <div class="field">
+            <label for="prop-page">Page</label>
+            <select id="prop-page"></select>
+          </div>
+          <button id="prop-delete" type="button" class="danger">Delete element</button>
+        </div>
+      </section>
+
+      </div><!-- /pane-element -->
+
+      <div class="pane" id="pane-layout" hidden>
+      <section class="panel" id="panel-slots">
+        <h2>Slot manager</h2>
+        <div id="slot-grid"></div>
+      </section>
+
+      <details class="panel" id="panel-feedbackbits">
+        <summary>Feedback bits</summary>
+        <p class="hint-text">Which ack bit each state button watches (0-15).</p>
+        <div id="feedbackbit-grid"></div>
+      </details>
+
+      </div><!-- /pane-layout -->
+
+      <div class="pane" id="pane-console" hidden>
+      <!-- Button look (2026-08-05): cfg.buttonStyle plus the two options
+           that only apply to the outline style. Its own panel rather than a
+           row inside Settings because it changes what the canvas draws --
+           the preview updates live, so this belongs where it can be seen. -->
+      <section class="panel" id="panel-look">
+        <h2>Button look</h2>
+        <div class="field">
+          <label for="set-btn-style">Style</label>
+          <select id="set-btn-style">
+            <option value="chamfer">Chamfer — filled plate</option>
+            <option value="outline">Outline — coloured border</option>
+            <option value="round">Round — original</option>
+          </select>
+        </div>
+        <div class="field-row" id="outline-only">
+          <div class="field">
+            <label for="set-outline-width">Border width</label>
+            <select id="set-outline-width">
+              <option value="thin">Thin</option>
+              <option value="thick">Thick (double)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="set-outline-bg">Button background</label>
+            <select id="set-outline-bg">
+              <option value="card">Panel (default)</option>
+              <option value="hull">Hull — darkest</option>
+              <option value="panel">Light panel</option>
+              <option value="match">Match border colour</option>
+            </select>
+          </div>
+        </div>
+        <p class="hint-text" id="look-hint">Border colour comes from each button's own Color.</p>
+      </section>
+
+      <section class="panel" id="panel-pages">
+        <h2>Page names</h2>
+        <p class="hint-text">Blank uses the built-in name. Switch pages with the tabs above the console.</p>
+        <div id="pages-list"></div>
+      </section>
+
+      <section class="panel" id="panel-status-items">
+        <h2>Status readouts</h2>
+        <p class="hint-text">Header telemetry cells (first 3 with Header checked are shown).</p>
+        <div id="status-items-list"></div>
+        <button id="status-items-add" type="button">+ Add readout</button>
+      </section>
+
+      <details class="panel" id="panel-error-labels">
+        <summary>Error labels</summary>
+        <p class="hint-text">Names for the robot's error bits (0-15). Blank shows "Error N".</p>
+        <div id="error-labels-list"></div>
+      </details>
+
+
+      <details id="panel-settings" class="panel">
+        <summary>Settings</summary>
+        <div class="field-row">
+          <div class="field"><label for="set-ch-cmd">Ch: Cmd</label><input id="set-ch-cmd" type="number" min="1" /></div>
+          <div class="field"><label for="set-ch-arg">Ch: Arg</label><input id="set-ch-arg" type="number" min="1" /></div>
+        </div>
+        <div class="field"><label for="set-src-batt1">Source: Battery 1</label><input id="set-src-batt1" type="text" /></div>
+        <div class="field"><label for="set-src-batt2">Source: Battery 2</label><input id="set-src-batt2" type="text" /></div>
+        <div class="field"><label for="set-src-rssi">Source: RSSI</label><input id="set-src-rssi" type="text" /></div>
+        <div class="field"><label for="set-src-drive">Source: Drive switch</label><input id="set-src-drive" type="text" /></div>
+        <div class="field"><label for="set-src-pageswitch">Source: Page switch</label><input id="set-src-pageswitch" type="text" /></div>
+        <div class="field"><label for="set-src-statefeedback">Source: State feedback</label><input id="set-src-statefeedback" type="text" /></div>
+        <div class="field"><label for="set-src-errorflags">Source: Error flags</label><input id="set-src-errorflags" type="text" /></div>
+        <div class="field-row">
+          <div class="field"><label for="set-batt-low">Batt low (V)</label><input id="set-batt-low" type="number" step="0.1" /></div>
+          <div class="field"><label for="set-batt-critical">Batt critical (V)</label><input id="set-batt-critical" type="number" step="0.1" /></div>
+          <div class="field"><label for="set-batt-hyst">Batt hysteresis (V)</label><input id="set-batt-hyst" type="number" step="0.1" /></div>
+        </div>
+        <div class="checkbox-field"><input id="set-debug" type="checkbox" /><label for="set-debug">Debug overlay</label></div>
+      </details>
+      </div><!-- /pane-console -->
+
+      <div class="pane" id="pane-models" hidden>
+        <section class="panel" id="panel-models">
+          <h2>Model library</h2>
+          <p class="hint-text">Kept on this computer. Deploy writes the ones you tick as <code>cfg_&lt;model&gt;.lua</code> — one file per model, in a single pass.</p>
+          <div id="models-list"></div>
+          <div class="field-row" id="models-actions">
+            <button id="btn-model-clear" type="button" class="danger" title="Remove every model from this computer (nothing on the radio is touched)">Remove all</button>
+          </div>
+        </section>
+
+        <section class="panel" id="panel-export">
+          <h2>Other ways out</h2>
+          <p class="hint-text">Deploy writes straight to the radio or simulator. Use these when you'd rather move files yourself.</p>
+          <div class="field-row">
+            <button id="btn-save" type="button">Save a .lua copy…</button>
+            <button id="btn-download" type="button">Download bundle (.zip)</button>
+            <button id="btn-deploy-target" type="button" class="link-btn">Radio folder: none chosen</button>
+          </div>
+        </section>
+      </div><!-- /pane-models -->
+    </div>
+  </div>
+  <!-- Deploy confirmation dialog (trustworthy deploy,
+       2026-08-05-droidix-deploy-trust): hidden by default; app.mjs's own
+       openDeployDialog() reveals it, ALWAYS, before a Deploy write ever
+       happens (spec §1). Sibling of #app rather than nested inside it so
+       its fixed-position overlay covers the whole viewport unambiguously. -->
+  <div id="deploy-modal-overlay" hidden>
+    <div id="deploy-modal" role="dialog" aria-modal="true" aria-labelledby="deploy-modal-title">
+      <h2 id="deploy-modal-title">Update radio</h2>
+      <div class="deploy-row">
+        <span class="deploy-row-label">Sending to</span>
+        <span id="deploy-modal-target"></span>
+        <button id="deploy-modal-change" type="button" class="link-btn">Change…</button>
+      </div>
+      <div id="deploy-modal-note" class="hint-text"></div>
+
+      <details id="deploy-help">
+        <summary>Which folder do I pick?</summary>
+        <p class="hint-text"><strong>Radio:</strong> connect it by USB and put it in USB-storage mode, then pick the
+          <code>scripts</code> folder on the radio's drive.</p>
+        <p class="hint-text"><strong>Simulator:</strong> pick
+          <code>&lt;your sim folder&gt;/&lt;version&gt;/persist/&lt;radio&gt;/scripts</code> —
+          and quit the FrSky Suite app first, or it overwrites the update when it closes.</p>
+        <p class="hint-text">Either way Droidix goes into a <code>droidix</code> folder inside the one you pick. It's
+          remembered, so you only choose it once.</p>
+      </details>
+      <!-- What to deploy (2026-08-05): program files (with a live
+           source-vs-target diff) and which model configs. -->
+      <div id="deploy-what">
+        <label class="checkbox-field" id="deploy-scripts-field">
+          <input id="deploy-scripts" type="checkbox" checked />
+          <span id="deploy-scripts-label">Droidix program</span>
+        </label>
+        <div id="deploy-models-label" class="hint-text">Models to copy across:</div>
+        <div id="deploy-models"></div>
+      </div>
+      <div id="deploy-modal-plan"></div>
+      <details id="deploy-file-details">
+        <summary>Exact files</summary>
+        <div id="deploy-file-list"></div>
+      </details>
+      <div id="deploy-modal-existing-label" class="hint-text"></div>
+      <div id="deploy-modal-existing" hidden></div>
+      <div id="deploy-modal-actions">
+        <button id="deploy-modal-source" type="button" class="link-btn">Program files: change folder…</button>
+        <span class="spacer"></span>
+        <button id="deploy-modal-cancel" type="button">Cancel</button>
+        <button id="deploy-modal-confirm" type="button" class="primary">Update radio</button>
+      </div>
+    </div>
+  </div>
+</div>
+<script type="module" src="./lib/app.mjs"></script>
+</body>
+</html>

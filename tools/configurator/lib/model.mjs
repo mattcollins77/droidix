@@ -67,7 +67,7 @@
 //      validated, mirroring PG.pagesFor's own CANONICAL_ORDER exclusion).
 //
 // No window/document/browser APIs; loadable by both the page and node.
-import { colorNames, pageMeta, defaults } from "../data/generated.mjs";
+import { colorNames, pageMeta, defaults, protocol } from "../data/generated.mjs";
 import { autoPlace, validatePlacement } from "./geometry.mjs";
 
 const COLOR_NAMES = new Set(colorNames);
@@ -88,14 +88,37 @@ const CANONICAL_PAGE_ORDER = pageMeta.filter((p) => p.key !== "settings").map((p
 // invalid-label-with-slot.lua), and this KIND export itself, imported
 // directly by editor.mjs's applyKindChange and app.mjs's property panel.
 export const KIND = { MOMENTARY: "momentary", STATE: "state", PROPORTIONAL: "proportional", LABEL: "label" };
-// Geometry v2: 64 slots (32 per side) -- see commands.lua's own comment.
-// Exported (Task 3): editor.mjs's slot manager and images.mjs/app.mjs need
-// the SAME numbers this validator itself checks against -- one source of
-// truth rather than a second hand-typed 64/15 living in editor.mjs (which
-// is exactly the drift Task 1/2's own disclosed-scope notes flagged as
-// deferred to this task).
-export const MAX_SLOTS = 64;
-export const FEEDBACK_BIT_MAX = 15;
+// Protocol v3 (ladder + bank): 45 buttons, 15 per bank across 3 banks.
+// Every one of these numbers comes from commands.lua via the generated
+// snapshot -- editor.mjs's slot manager and images.mjs/app.mjs read them
+// from here, so there is one source of truth rather than a second
+// hand-typed copy drifting from the radio's.
+export const SLOTS_PER_BANK = protocol.SLOTS_PER_BANK;
+export const BANKS = protocol.BANKS;
+export const MAX_SLOTS = protocol.MAX_SLOTS;
+export const FEEDBACK_BIT_MAX = protocol.FEEDBACK_BIT_MAX;
+
+/**
+ * bankFor(slot) -> 1..BANKS
+ * slotInBank(slot) -> 1..SLOTS_PER_BANK (the rung on the ladder channel)
+ *
+ * The same split commands.lua's M.bankFor/M.slotInBank do: slots fill bank
+ * 1 first, so a console that stays under 15 buttons never switches banks
+ * and never pays the bank-settle delay.
+ */
+export function bankFor(slot) {
+  return Math.floor((slot - 1) / SLOTS_PER_BANK) + 1;
+}
+export function slotInBank(slot) {
+  return ((slot - 1) % SLOTS_PER_BANK) + 1;
+}
+/** The raw SBUS pair a slot transmits: {ladder, alt}. */
+export function wireValuesFor(slot) {
+  return {
+    ladder: protocol.LADDER_SBUS[slotInBank(slot) - 1],
+    alt: protocol.ALT_SBUS[bankFor(slot) - 1],
+  };
+}
 
 function err(path, msg, cls) {
   return { path, msg, class: cls };
@@ -335,11 +358,62 @@ export function migrate(cfg) {
   if (cfg.commands !== undefined) {
     cfg.commands = migrateLatchedCommands(cfg.commands);
     cfg.commands = migratePageKeys(cfg.commands);
+    cfg.commands = migrateSlotCeiling(cfg.commands);
   }
   if (cfg.pageTitles !== undefined) {
     cfg.pageTitles = migratePageTitles(cfg.pageTitles);
   }
+  if (cfg.channels !== undefined && cfg.channels !== null && typeof cfg.channels === "object"
+    && cfg.channels.alt === undefined) {
+    // Protocol v3 added the bank channel; a file written before it has no
+    // opinion, so it gets the same default a fresh config would.
+    cfg.channels.alt = defaults.channels.alt;
+  }
   return cfg;
+}
+
+/**
+ * migrateSlotCeiling(commands) -> commands
+ * Port of config.lua's own migrateSlotCeiling: protocol v3 lowered the
+ * ceiling from 64 slots to 45, so a file written against the old geometry
+ * can carry slots the radio no longer has. Each over-ceiling entry is
+ * folded onto the lowest free slot in range, preserving array order; only
+ * an entry that cannot be placed at all (every slot claimed) is dropped.
+ * Slot numbers ARE the button numbers the robot decodes, so this is a real
+ * remap -- but the alternative, silently invalidating the whole config, is
+ * worse. Non-arrays and already-valid lists pass through by reference,
+ * matching the Lua function's own contract.
+ */
+function migrateSlotCeiling(commands) {
+  if (!Array.isArray(commands)) return commands;
+  const claimed = new Set();
+  for (const c of commands) {
+    if (c && typeof c === "object" && Number.isInteger(c.slot) && c.slot >= 1 && c.slot <= MAX_SLOTS) {
+      claimed.add(c.slot);
+    }
+  }
+  const firstFree = () => {
+    for (let slot = 1; slot <= MAX_SLOTS; slot++) {
+      if (!claimed.has(slot)) return slot;
+    }
+    return null;
+  };
+  let dropped = false;
+  for (const c of commands) {
+    if (c && typeof c === "object" && typeof c.slot === "number" && c.slot > MAX_SLOTS) {
+      const slot = firstFree();
+      if (slot !== null) {
+        c.slot = slot;
+        claimed.add(slot);
+      } else {
+        dropped = true;
+      }
+    }
+  }
+  if (!dropped) return commands;
+  return commands.filter(
+    (c) => !(c && typeof c === "object" && typeof c.slot === "number" && c.slot > MAX_SLOTS)
+  );
 }
 
 function tableKeyCount(v) {

@@ -213,14 +213,14 @@ const base = { id: "x", label: "X", page: "page1" };
   });
   t.ok(res.ok, "two state commands with DIFFERENT feedbackBits are both valid");
 }
-// slot-range: geometry v2, 1..64 (not the old 1..32).
+// slot-range: protocol v3, 1..45 (3 banks of 15, not the old flat 64).
 {
-  const res = validate({ commands: [{ ...base, kind: "momentary", slot: 64 }] });
-  t.ok(res.ok, "slot=64 (geometry v2 ceiling) is valid");
+  const res = validate({ commands: [{ ...base, kind: "momentary", slot: 45 }] });
+  t.ok(res.ok, "slot=45 (the last slot of the last bank) is valid");
 }
 {
-  const res = validate({ commands: [{ ...base, kind: "momentary", slot: 65 }] });
-  t.eq(res.errors[0].class, "slot-range", "slot=65 (one past the v2 ceiling) error class is 'slot-range'");
+  const res = validate({ commands: [{ ...base, kind: "momentary", slot: 46 }] });
+  t.eq(res.errors[0].class, "slot-range", "slot=46 (one past the ceiling) error class is 'slot-range'");
 }
 
 // ---- Fix-wave finding 3 (Important): pre-v2 migration port -------------
@@ -339,6 +339,45 @@ const base = { id: "x", label: "X", page: "page1" };
   // still lose (moods always wins, not "whichever came last").
   const out = migratePageTitles({ sliders: "Sliders!", moods: "Moods!" });
   t.eq(out.page3, "Moods!", "migratePageTitles: moods still wins even when sliders is encountered first in key order");
+}
+
+// ---- migrate(): protocol v3 slot ceiling + bank channel ----------------
+// Both steps are ports of config.lua's own v6 migration; the expected
+// values here were produced by running Config.migrate() on the SAME input
+// under lua5.4 (slots 3,60 -> 3,1 and channels.alt -> 16).
+{
+  const cfg = migrate({
+    version: 5,
+    channels: { cmd: 7, arg: 8 },
+    commands: [
+      { id: "a", kind: "momentary", label: "A", page: "page1", slot: 3, at: 1, w: 2, h: 1 },
+      { id: "b", kind: "momentary", label: "B", page: "page1", slot: 60, at: 3, w: 2, h: 1 },
+    ],
+  });
+  t.deepEq(cfg.commands.map((c) => c.slot), [3, 1],
+    "migrate(): a slot past the v3 ceiling folds onto the lowest free slot, in array order");
+  t.eq(cfg.channels.alt, 16, "migrate(): a pre-v3 file gains the default bank channel");
+  t.ok(validate(cfg).ok, "migrate(): the folded config validates, rather than being rejected for slot-range");
+}
+{
+  const cfg = migrate({
+    commands: [{ id: "a", kind: "momentary", label: "A", page: "page1", slot: 45, at: 1, w: 2, h: 1 }],
+    channels: { cmd: 7, arg: 8, alt: 9 },
+  });
+  t.eq(cfg.commands[0].slot, 45, "migrate(): a slot already inside the ceiling is left exactly as it was");
+  t.eq(cfg.channels.alt, 9, "migrate(): a bank channel the user already chose is never overwritten");
+}
+{
+  // Every slot claimed: an over-ceiling entry has nowhere to go and is
+  // dropped, same convention as the latched migration.
+  const full = [];
+  for (let s = 1; s <= 45; s++) {
+    full.push({ id: `c${s}`, kind: "momentary", label: "C", page: "page1", slot: s });
+  }
+  full.push({ id: "spill", kind: "momentary", label: "Spill", page: "page1", slot: 64 });
+  const cfg = migrate({ commands: full });
+  t.eq(cfg.commands.length, 45, "migrate(): with every slot claimed the unplaceable entry is dropped");
+  t.ok(!cfg.commands.some((c) => c.id === "spill"), "migrate(): ...and it's the over-ceiling one that goes");
 }
 
 // ---- migrate(): full v4-style fixture, pinned against the REAL Lua

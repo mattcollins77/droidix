@@ -1,17 +1,19 @@
-# Droidix Wire Protocol v2
+# Droidix Wire Protocol v3
 
-**Supersedes v1.** v2 changes, all breaking for firmware written against v1:
-CH9/CH10 (MODE A/MODE B) are **removed** — CMD (CH7) + ARG (CH8) are the
-whole wire now; the CMD band table **doubles to 64 slots** (32 → 64, tighter
-spacing); a new **state** command kind transmits actual press duration
-instead of a fixed pulse; and the robot now talks back over three telemetry
-sensors (S.Port) — a state-ack mask, an error-flags bitfield, and any number
-of named status readouts. See "Migrating firmware from v1" at the end of
-this document for the exact diff.
+**Supersedes v2.** v3 changes only how a button press is addressed; every
+telemetry, timing and command-kind rule below is carried over unchanged.
+What moved: the 64-slot ±band table on CH7 is gone, replaced by a **ladder**
+of 15 fixed values on CH7 plus a **bank** selector on CH16, giving 45
+buttons across 3 banks of 15. Idle is no longer channel centre — an
+unpressed console holds CH7 at the bottom of its range. See "Migrating
+firmware from v2" at the end for the exact diff.
 
 Link: SBUS24 (11-bit values, one frame ≈ 9 ms). Nominal value mapping:
 percent p ∈ [−100, +100] → sbus = round(992 + p × 8.195) (≈173…1812, center 992).
-Verify actual values against the ETHOS channel monitor + Droidix debug overlay.
+Every ladder, bank and released value in this document round-trips through
+that mapping with zero error, so the raw SBUS words below are what the
+receiver sees, not an approximation of them. Verify against the ETHOS
+channel monitor + Droidix debug overlay.
 
 ## Channels (defaults — configurable in Droidix settings)
 
@@ -20,8 +22,14 @@ Verify actual values against the ETHOS channel monitor + Droidix debug overlay.
 | 1–4 | Drive axes | Native mixes; not Droidix's |
 | 5 | Drive-enable | Physical switch; robot must gate all motion on it |
 | 6 | E-stop | Physical switch; overrides everything |
-| 7 | CMD | Pulsed/held command bands (below) |
-| 8 | ARG | 0–100% parameter, valid while CMD is in-band |
+| 7 | LADDER | Which of 15 buttons in the current bank is pressed (below) |
+| 8 | ARG | 0–100% parameter, valid while a proportional command is asserted |
+| 16 | BANK | Which bank of 15 the ladder value refers to |
+
+CH7 and CH8 keep their v2 channel numbers and CH16 is the new default for
+the bank; all three are configurable in Droidix's own settings, so a model
+that already uses CH16 for something else can move it. Both CH7 and CH16
+must be plain, unmodified channel outputs — see "Timing" below.
 
 **CH9/CH10 (MODE A/MODE B) are freed in v2, not repurposed.** v1's two
 latched multi-position mode channels are gone — the `DroidixModeA`/
@@ -36,45 +44,45 @@ free for anything else your model needs.
 
 ## Command kinds
 
-Every command a robot receives arrives as a CMD band (below) held for some
+Every command a robot receives arrives as a ladder rung (below) held for some
 duration, optionally paired with an ARG value. Which of the following three
-*wire* behaviors a given band means is entirely up to your firmware's own
+*wire* behaviors a given rung means is entirely up to your firmware's own
 per-slot mapping — the protocol doesn't distinguish kind on the wire itself,
-only in how long/whether the band asserts and whether ARG is meaningful.
+only in how long/whether the rung asserts and whether ARG is meaningful.
 (A fourth Droidix command kind, `label`, is a screen-only visual marker with
 **no wire representation at all** — it never occupies a slot, never asserts
-a band, and firmware never sees it; it exists purely for radio-side
+a rung, and firmware never sees it; it exists purely for radio-side
 button-grid layout.)
 
-- **momentary** — unchanged from v1: a fixed ~150 ms band pulse, then idle.
+- **momentary** — unchanged: a fixed ~150 ms rung pulse, then released.
   Robot fires the action once per pulse.
 - **state** — **new in v2, replaces v1's latched/mode-channel concept
-  entirely.** The radio transmits **actual press duration** on the CMD band:
-  TOUCH_START asserts the command's band continuously; TOUCH_END returns CMD
-  to idle. ARG is not meaningful during a state assertion (the radio always
+  entirely.** The radio transmits **actual press duration** on the ladder:
+  TOUCH_START asserts the command's rung continuously; TOUCH_END returns the
+  ladder to released. ARG is not meaningful during a state assertion (the radio always
   publishes ARG=0 for the whole hold). The robot is the one deciding what a
   given assertion *means*, using its own tap/hold classification — see
   "State-kind semantics" below. There is no separate mode channel any more:
   a state command's current on/off (or otherwise ack-able condition) is
   reported back over telemetry (S.Port Telemetry Suite, below), not held on
   a second SBUS channel.
-- **proportional** — unchanged from v1: a ~150 ms band pulse (same as
+- **proportional** — unchanged: a ~150 ms rung pulse (same as
   momentary) with ARG sampled at accept-time carrying the 0–100% parameter.
 
 ### State-kind semantics (press-duration commands)
 
-A state-kind band's assertion duration is itself the data — the robot
-**must** measure how long the band stays continuously asserted between the
+A state-kind rung's assertion duration is itself the data — the robot
+**must** measure how long the rung stays continuously asserted between the
 edge that confirms it (see "Decoder requirements" below) and the edge that
-returns CMD to idle, and classify that single continuous assertion using its
+returns the ladder to released, and classify that single continuous assertion using its
 own tap/hold threshold:
 
 - **Assertion shorter than the threshold** ("a tap") — **toggle** the
-  command's current state (flip on/off) the moment the band returns to
-  idle, then publish the new value on the state-ack mask sensor (below).
+  command's current state (flip on/off) the moment the rung returns to
+  released, then publish the new value on the state-ack mask sensor (below).
 - **Assertion ≥ the threshold** ("a hold") — treat the command as **held
-  active for exactly as long as the band stays asserted**, then release
-  the instant CMD returns to idle. What "held active" means behaviorally
+  active for exactly as long as the rung stays asserted**, then release
+  the instant the ladder returns to released. What "held active" means behaviorally
   (e.g. a motor spins only while held, a light stays lit only while held)
   is entirely your firmware's own design — the protocol only pins down the
   wire-level *duration* semantics, not the action.
@@ -90,7 +98,7 @@ That radio-side constant is `HOLD_CLASSIFY_MS = 400` in
 `scripts/droidix/main.lua`, documented there as "mirrors the robot's OWN
 documented tap/hold threshold ... purely so the radio's optimistic guess
 tends to agree" — it never gates the wire itself (TOUCH_START/TOUCH_END
-always assert/deassert the band immediately regardless of press duration),
+always assert/deassert the rung immediately regardless of press duration),
 only when the screen flips its own local, unconfirmed display. **If you
 tune your firmware's threshold away from 400 ms, update
 `HOLD_CLASSIFY_MS` to match** — a mismatch is purely cosmetic (a
@@ -106,7 +114,7 @@ construction** — the touchscreen accepts exactly one live TOUCH at a time
 while the first is still held. A momentary/proportional press that arrives
 *during* a state hold queues and fires immediately after the hold releases
 (see "Pulse/hold arbitration" below); firmware never needs to defend against
-two simultaneously-asserted CMD values because there's only ever one CMD
+two simultaneously-asserted rungs because there's only ever one ladder
 channel.
 
 ### State render (radio-side, for context — not itself part of the wire)
@@ -125,7 +133,7 @@ should display without an ack).
 ## Pulse/hold arbitration (radio-side command pipeline)
 
 Firmware authors don't need to implement anything from this section — it's
-what the radio's own command queue guarantees about the CMD/ARG stream you
+what the radio's own command queue guarantees about the ladder/bank/ARG stream you
 will actually see — but it explains patterns you might otherwise mistake for
 a bug:
 
@@ -143,167 +151,153 @@ a bug:
   radio rejects it outright (distinct "reject" haptic on the radio; no wire
   effect at all — the first hold's assertion is completely unaffected).
 - Closing the tool, deleting a full-screen widget, or a settings-overlay
-  teardown all force CMD/ARG to idle (0/0) immediately, including mid-hold —
-  a killed script can never leave a state band stuck asserted.
+  teardown all force the ladder to released and ARG to 0 immediately,
+  including mid-hold — a killed script can never leave a state rung stuck
+  asserted.
 
-## CMD band table
+## Ladder and bank tables
 
-Idle = 0% (sbus 992). Idle band: ±8% (±66 sbus), **unchanged from v1**.
-**64 slots** (v1 had 32): slot 1–32 negative side, 33–64 positive side.
+A button is addressed by a **pair** of values: its rung on the ladder
+(CH7) and its bank (CH16). Buttons are numbered 1–45 and fill bank 1
+first:
 
 ```
-SLOTS_PER_SIDE = 32, MAX_SLOTS = 64
-BAND_SPACING_PERCENT = 90 / 32 = 2.8125   (~23 SBUS steps between adjacent bands)
-FIRST_BAND_PERCENT   = 10 + BAND_SPACING_PERCENT / 2 = 11.40625
+SLOTS_PER_BANK = 15, BANKS = 3, MAX_SLOTS = 45
 
-bandPercent(slot ≤ 32) = −(FIRST_BAND_PERCENT + (slot−1)  × BAND_SPACING_PERCENT)
-bandPercent(slot ≥ 33) =  (FIRST_BAND_PERCENT + (slot−33) × BAND_SPACING_PERCENT)
+bank(button)  = (button − 1) // 15 + 1      -- 1..3
+rung(button)  = (button − 1) %  15 + 1      -- 1..15
+ladder(button) = LADDER_SBUS[rung(button)]
+alt(button)    = ALT_SBUS[bank(button)]
 ```
 
-Bands are twice as dense as v1 (2.8125% spacing vs. v1's 5.625%) but SBUS is
-digital/exact — the robot's existing hysteresis + N-stable-frames debounce
-(below) stand unchanged against the tighter spacing; only the absolute
-number of SBUS steps between adjacent band centers shrinks (~23, from v1's
-~46).
+These are the robot's own decode values, quoted exactly — they are not
+derived from a formula and must not be nudged, rounded or recentred.
 
-Generated with:
+**Ladder (CH7)** — the 15 rungs, plus the released value:
+
+| Rung | SBUS | Percent |
+|------|------|---------|
+| 1 | 288 | -85.91% |
+| 2 | 376 | -75.17% |
+| 3 | 478 | -62.72% |
+| 4 | 580 | -50.27% |
+| 5 | 682 | -37.83% |
+| 6 | 784 | -25.38% |
+| 7 | 834 | -19.28% |
+| 8 | 886 | -12.93% |
+| 9 | 1090 | 11.96% |
+| 10 | 1192 | 24.41% |
+| 11 | 1294 | 36.85% |
+| 12 | 1396 | 49.30% |
+| 13 | 1498 | 61.74% |
+| 14 | 1600 | 74.19% |
+| 15 | 1702 | 86.64% |
+| — released — | 172 | -100.06% |
+
+**Nothing pressed is 172, at the bottom of the range — not channel
+centre.** Centre (992) is a live region between rungs 8 and 9 and means
+nothing on its own. Rungs 6, 7 and 8 sit only 50–52 counts apart, which is
+the reason the timing section forbids any smoothing on this channel.
+
+**Bank (CH16)** — one value per bank, and the thresholds the robot reads
+them with:
+
+| Bank | SBUS | Percent | Robot decodes as bank N when |
+|------|------|---------|------------------------------|
+| 1 | 172 | -100.06% | value ≤ 900 |
+| 2 | 1050 | 7.08% | 900 < value ≤ 1200 |
+| 3 | 1811 | 99.94% | value > 1200 |
+
+Bank 2 is 1050 rather than centre deliberately: the firmware's lower
+boundary is 900, which centre clears by only 92 counts, whereas 1050 sits
+mid-window with roughly 150 counts either side.
+
+Regenerate both tables from the radio's own source with:
 
 ```
 lua -e 'package.path="scripts/droidix/?.lua;"..package.path; local C=require"commands";
-        for s=1,C.MAX_SLOTS do local p=C.bandPercent(s); print(string.format("| %d | %.4f%% | %d |", s, p, C.sbusValue(p))) end'
+        for i,v in ipairs(C.LADDER_SBUS) do print(string.format("| %d | %d | %.2f%% |", i, v, C.percentFor(v))) end'
 ```
-
-Run 2026-08-05 against this worktree's `scripts/droidix/commands.lua`
-(`M.MAX_SLOTS=64`, `M.SLOTS_PER_SIDE=32`, `M.FIRST_BAND_PERCENT=11.40625`,
-`M.BAND_SPACING_PERCENT=2.8125`) — output pasted verbatim, unedited:
-
-| Slot | Percent | SBUS |
-|------|---------|------|
-| 1 | -11.4062% | 899 |
-| 2 | -14.2188% | 875 |
-| 3 | -17.0312% | 852 |
-| 4 | -19.8438% | 829 |
-| 5 | -22.6562% | 806 |
-| 6 | -25.4688% | 783 |
-| 7 | -28.2812% | 760 |
-| 8 | -31.0938% | 737 |
-| 9 | -33.9062% | 714 |
-| 10 | -36.7188% | 691 |
-| 11 | -39.5312% | 668 |
-| 12 | -42.3438% | 645 |
-| 13 | -45.1562% | 622 |
-| 14 | -47.9688% | 599 |
-| 15 | -50.7812% | 576 |
-| 16 | -53.5938% | 553 |
-| 17 | -56.4062% | 530 |
-| 18 | -59.2188% | 507 |
-| 19 | -62.0312% | 484 |
-| 20 | -64.8438% | 461 |
-| 21 | -67.6562% | 438 |
-| 22 | -70.4688% | 415 |
-| 23 | -73.2812% | 391 |
-| 24 | -76.0938% | 368 |
-| 25 | -78.9062% | 345 |
-| 26 | -81.7188% | 322 |
-| 27 | -84.5312% | 299 |
-| 28 | -87.3438% | 276 |
-| 29 | -90.1562% | 253 |
-| 30 | -92.9688% | 230 |
-| 31 | -95.7812% | 207 |
-| 32 | -98.5938% | 184 |
-| 33 | 11.4062% | 1085 |
-| 34 | 14.2188% | 1109 |
-| 35 | 17.0312% | 1132 |
-| 36 | 19.8438% | 1155 |
-| 37 | 22.6562% | 1178 |
-| 38 | 25.4688% | 1201 |
-| 39 | 28.2812% | 1224 |
-| 40 | 31.0938% | 1247 |
-| 41 | 33.9062% | 1270 |
-| 42 | 36.7188% | 1293 |
-| 43 | 39.5312% | 1316 |
-| 44 | 42.3438% | 1339 |
-| 45 | 45.1562% | 1362 |
-| 46 | 47.9688% | 1385 |
-| 47 | 50.7812% | 1408 |
-| 48 | 53.5938% | 1431 |
-| 49 | 56.4062% | 1454 |
-| 50 | 59.2188% | 1477 |
-| 51 | 62.0312% | 1500 |
-| 52 | 64.8438% | 1523 |
-| 53 | 67.6562% | 1546 |
-| 54 | 70.4688% | 1569 |
-| 55 | 73.2812% | 1593 |
-| 56 | 76.0938% | 1616 |
-| 57 | 78.9062% | 1639 |
-| 58 | 81.7188% | 1662 |
-| 59 | 84.5312% | 1685 |
-| 60 | 87.3438% | 1708 |
-| 61 | 90.1562% | 1731 |
-| 62 | 92.9688% | 1754 |
-| 63 | 95.7812% | 1777 |
-| 64 | 98.5938% | 1800 |
 
 ## Timing
 
-- Momentary/proportional pulse: band asserted ~150 ms (`Pipeline.PULSE_MS`),
-  then idle.
+- Momentary/proportional pulse: rung asserted ~150 ms (`Pipeline.PULSE_MS`),
+  then released.
 - Inter-command gap: ≥100 ms at idle between pulses (`Pipeline.IDLE_GAP_MS`).
   Pulses never overlap.
-- State hold: band asserted for the **actual press duration** (no fixed
+- Bank change: when a press lands in a different bank from the one already
+  on CH16, the radio publishes the new bank value **with the ladder still
+  released**, waits `Pipeline.BANK_SETTLE_MS` (50 ms, ≈6 SBUS frames), and
+  only then puts the rung on CH7. The bank is therefore always stable
+  before the ladder value that depends on it appears. A press within the
+  current bank skips this entirely and asserts immediately.
+- State hold: rung asserted for the **actual press duration** (no fixed
   length) — anywhere from a single frame up to as long as a finger stays on
   the screen. No inter-command gap applies to a hold's own release (the
-  pipeline resumes whatever's queued on the very same tick CMD returns to
-  idle) — the ≥100 ms gap above is specifically the courtesy idle window
+  pipeline resumes whatever's queued on the very same tick the ladder returns
+  to released) — the ≥100 ms gap above is specifically the courtesy idle window
   between two *pulses*, not a rule that applies to a hold at all.
 
 ## Decoder requirements (robot firmware MUST)
 
-1. Ignore CMD/ARG entirely while SBUS failsafe or frame-lost flags are set.
-2. Configure receiver failsafe: CMD/ARG → idle values.
-3. Decode by nearest band center with hysteresis of ±⅓ band spacing (v2:
-   ±⅓ of 2.8125% ≈ ±0.9375%, ≈ ±8 SBUS steps — tighter in absolute terms
-   than v1's ±⅓ of 5.625%, but the same *relative* rule; re-derive from
-   whatever `BAND_SPACING_PERCENT` you're actually decoding against rather
-   than hardcoding either version's SBUS-step number).
-4. Accept a command only after 5–10 consecutive frames (≈50–100 ms) inside
-   one band (edge onset: IDLE → CANDIDATE(band, count) → CONFIRMED). This
-   applies identically to every kind, including state — the *onset* of a
-   state assertion is debounced exactly like a momentary one; what happens
-   for the rest of that assertion's lifetime differs by kind (below).
-5. **Momentary/proportional**: CONFIRMED → EXECUTE once → wait for CMD to
-   return to idle before accepting the next command. Held values never
+1. Ignore the ladder, bank and ARG entirely while SBUS failsafe or
+   frame-lost flags are set.
+2. Configure receiver failsafe: ladder → 172 (released), ARG → 0. The bank
+   channel's failsafe value does not matter; a released ladder means no
+   button regardless of which bank is named.
+3. Decode the ladder by **nearest value in the 15-entry table**, and treat
+   anything within roughly 40 counts of 172 as released. The gaps are
+   uneven by design (50 counts at the tightest, around rungs 6–8, and 204
+   counts at the widest, between rungs 8 and 9), so match against the table
+   rather than computing a band index from a spacing constant. Reject a
+   value more than ~20 counts from every rung — under half the tightest
+   gap — as a transition rather than snapping it to a neighbour.
+4. Read the bank off the two thresholds in the bank table above (≤900,
+   ≤1200, else bank 3) — never by nearest value. The thresholds are what
+   make the 50 ms settle window sufficient.
+5. Accept a command only after 5–10 consecutive frames (≈50–100 ms) on one
+   rung (edge onset: RELEASED → CANDIDATE(rung, count) → CONFIRMED), and
+   latch the bank at the moment the rung is confirmed. Do not re-read the
+   bank for the rest of that assertion: the radio never changes bank while
+   a rung is asserted, so a mid-press bank reading can only be noise. This
+   debounce applies identically to every kind, including state — the
+   *onset* of a state assertion is debounced exactly like a momentary one;
+   what happens for the rest of that assertion's lifetime differs by kind
+   (below).
+6. **Momentary/proportional**: CONFIRMED → EXECUTE once → wait for CMD to
+   return to released before accepting the next command. Held values never
    re-fire — this is unchanged from v1 and still applies verbatim.
-6. **State** (v2, new): CONFIRMED → do **not** fire an action immediately.
+7. **State**: CONFIRMED → do **not** fire an action immediately.
    Instead, track the continuous assertion's total duration from CONFIRMED
-   until CMD returns to idle:
+   until the ladder returns to released:
    - If that duration is **shorter** than your tap/hold threshold
      (recommended 400 ms — see "State-kind semantics" above): on the idle
      transition, **toggle** the command's own state once, and publish the
      new value on the state-ack mask sensor if this command has a
      configured feedback bit.
    - If that duration reaches/exceeds the threshold: treat the command as
-     **actively held** for as long as the band stays asserted (whatever
+     **actively held** for as long as the rung stays asserted (whatever
      "held" means for that specific command — a motor running, a light
-     lit, etc.), and release it the instant CMD returns to idle. Do **not**
+     lit, etc.), and release it the instant the ladder returns to released.
+     Do **not**
      also toggle the persistent on/off state on release in this branch —
      tap and hold are two distinct, mutually exclusive outcomes of the
      same assertion, decided once, at release, by duration alone.
-   - **A band asserted long is one hold, never a repeat-fire.** The same
+   - **A rung asserted long is one hold, never a repeat-fire.** The same
      "held values never re-fire" principle from rule 5 applies here too —
      do not re-execute the toggle (or re-trigger the hold action) on every
-     debounce window while the band merely stays continuously asserted;
+     debounce window while the rung merely stays continuously asserted;
      classify the assertion exactly once, at the edge back to idle (or, for
      a live "held" action, drive it continuously for the duration of the
      hold and stop on release — but that's one continuous action, not N
      discrete re-fires).
    - The idle-gap rule (≥100 ms between pulses, above) does **not** apply
      to a hold's own release — a new command (state or otherwise) can begin
-     the instant a hold's band returns to idle.
-7. Sample ARG at the moment a proportional command is CONFIRMED. ARG is
+     the instant a hold's rung returns to released.
+8. Sample ARG at the moment a proportional command is CONFIRMED. ARG is
    meaningless for state/momentary and always reads 0 during a state hold —
    don't sample or act on it for those kinds.
-8. Publish the S.Port telemetry suite (below): update the state-ack mask on
+9. Publish the S.Port telemetry suite (below): update the state-ack mask on
    every toggle or hold-start/hold-end for any command with a configured
    feedback bit; keep the error-flags sensor's value equal to your current
    internal error bitmask at all times (the radio does its own rising-edge
@@ -437,20 +431,43 @@ convention, not a number ETHOS or FrSky enforces.
   same "missing telemetry reads as the emptiest state" convention every
   other status field in this codebase already follows.
 
+## Migrating firmware from v2
+
+If your firmware implements v2 (64 ±bands on CH7, nothing on CH16), the
+deltas are:
+
+1. **Replace the band-centre decode with the ladder table.** Match CH7
+   against the 15 quoted values and treat ~172 as released. Delete the
+   `FIRST_BAND_PERCENT`/`BAND_SPACING_PERCENT` arithmetic — v3 has no
+   spacing constant, and the gaps between rungs are deliberately uneven.
+2. **Stop treating channel centre as idle.** Released is 172, at the
+   bottom of the range; 992 now falls between rungs 8 and 9. A decoder that
+   still reads "near centre → nothing pressed" will see phantom presses.
+3. **Start reading the bank channel** (CH16 by default) with the two
+   thresholds above, and latch it when a rung confirms. Button number is
+   `(bank − 1) × 15 + rung`.
+4. **Widen your button table to 45** and renumber: v2 slot numbers do not
+   survive, because a v3 button's identity is the (bank, rung) pair.
+5. **Add the bank channel to the radio's mixer** as a plain channel output
+   with no trim, curve or slow — same rules CH7 already followed.
+
+Everything else — command kinds, the tap/hold classification, the pulse and
+gap timings, and the whole S.Port telemetry suite — is unchanged from v2.
+
 ## Migrating firmware from v1
 
-If your firmware currently implements the v1 protocol (32 slots, CH7–CH10,
-no state-ack/error/status telemetry), the concrete deltas are:
+If your firmware still implements the v1 protocol (32 slots, CH7–CH10, no
+state-ack/error/status telemetry), it needs the v2 deltas below *and* the
+v3 deltas above. The concrete v1-only ones are:
 
-1. **Repartition your CMD band table** to the v2 geometry above (64 slots,
-   2.8125% spacing, 11.40625% first-band offset) — every v1 slot's SBUS
-   value has moved; do not attempt to keep old slot numbers pointing at
-   their old SBUS values.
+1. **Discard the CMD band table entirely** — v1's ±band geometry does not
+   survive into v3. Decode the ladder and bank tables above instead; no v1
+   slot number keeps its meaning.
 2. **Drop CH9/CH10 (MODE A/MODE B) decoding entirely** — nothing publishes
    to them any more. Remove any receiver-side failsafe/mixer wiring you had
    for them.
 3. **Add hold handling** for whichever slots your firmware wants to treat
-   as state-kind (see "Decoder requirements" §6) — track continuous
+   as state-kind (see "Decoder requirements" §7) — track continuous
    assertion duration instead of firing once on CONFIRMED.
 4. **Emit the state ack mask and error-flags S.Port sensors** (above) if you
    want Droidix's ack-driven/confirmed rendering and error announcements —

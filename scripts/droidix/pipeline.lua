@@ -51,21 +51,73 @@ P.PULSE_MS = 150     -- ~15 SBUS frames asserted -- comfortably under the
                      -- wire from a genuine tap -- see holdEnd()'s pending-
                      -- hold-to-pulse conversion below (fix-wave finding 1).
 P.IDLE_GAP_MS = 100  -- idle held between pulses so the robot sees idle->band->idle
+-- Protocol v3 (2026-08-06): the bank (ALT channel) is latched by the robot
+-- when the LADDER value changes, and SBUS ships all 16 channels in one
+-- frame -- so changing both at once is a race the robot can lose. When a
+-- press needs a different bank than the one currently parked, the pipeline
+-- sets ALT first, holds the ladder RELEASED for this long (~3-5 frames),
+-- and only then asserts the rung. Costs nothing when consecutive presses
+-- share a bank, which is the common case.
+P.BANK_SETTLE_MS = 50
 
+-- deps.idleCmd (protocol v3): the value the LADDER channel carries when
+-- nothing is pressed. Not 0 any more -- RELEASED sits at the bottom of the
+-- range, not the centre -- so it is injected rather than hardcoded, and
+-- defaults to 0 for any caller (or test) still thinking in v2 terms.
+-- deps.setAlt: publishes the bank channel; optional, so a caller that
+-- doesn't use banks needs no stub.
 function P.new(deps)
   return setmetatable({
     now = deps.now, setCmd = deps.setCmd, setArg = deps.setArg,
+    setAlt = deps.setAlt or function() end,
+    idleCmd = deps.idleCmd or 0,
     queue = {}, head = 1, tail = 0,
     state = "idle", stateSince = 0,
     current = nil, onSent = nil,
-    holdPending = nil,  -- band percent staged while a pulse finishes ahead of it, or nil
+    holdPending = nil,  -- {band, alt} staged while a pulse finishes ahead of it, or nil
     holdBand = nil,     -- the band percent currently asserted via hold (state=="hold"), or nil
+    -- Bank currently published on ALT. Seeded from deps.alt0 so it agrees
+    -- with whatever the ALT source is already publishing at boot -- without
+    -- that, the very first press would always burn a BANK_SETTLE_MS wait
+    -- re-publishing the bank the robot can already see.
+    parkedAlt = deps.alt0,
+    settleFor = nil,    -- the request waiting out BANK_SETTLE_MS, or nil
   }, P)
 end
 
-function P:press(bandPercent, argPercent)
+-- Publishes `alt` if it isn't already parked there. Returns true when the
+-- bank actually CHANGED, i.e. when the caller must wait BANK_SETTLE_MS
+-- before asserting a rung.
+function P:parkAlt(alt)
+  if alt == nil or alt == self.parkedAlt then return false end
+  self.parkedAlt = alt
+  self.setAlt(alt)
+  return true
+end
+
+-- Starts a request (pulse or hold), inserting the bank settle first if the
+-- bank has to move. `req` = {band, arg, hold}.
+function P:beginRequest(req)
+  if self:parkAlt(req.alt) then
+    self.setCmd(self.idleCmd)   -- ladder stays RELEASED while the bank settles
+    self.setArg(0)
+    self.settleFor = req
+    self.state, self.stateSince = "settle", self.now()
+    return
+  end
+  if req.hold then
+    self:assertHoldNow(req.band)
+  else
+    self.current = { band = req.band, arg = req.arg or 0 }
+    self.setCmd(req.band)
+    self.setArg(req.arg or 0)
+    self.state, self.stateSince = "assert", self.now()
+  end
+end
+
+function P:press(bandPercent, argPercent, altPercent)
   self.tail = self.tail + 1
-  self.queue[self.tail] = { band = bandPercent, arg = argPercent or 0 }
+  self.queue[self.tail] = { band = bandPercent, arg = argPercent or 0, alt = altPercent }
 end
 
 function P:pending()
@@ -87,14 +139,15 @@ function P:assertHoldNow(bandPercent)
 end
 
 -- See this file's header comment for the full contract.
-function P:holdStart(bandPercent)
-  if self.state == "hold" or self.holdPending ~= nil then
-    return false  -- a hold is already asserting or already pending -- reject
+function P:holdStart(bandPercent, altPercent)
+  if self.state == "hold" or self.holdPending ~= nil or self.settleFor ~= nil then
+    return false  -- a hold is already asserting, pending, or settling -- reject
   end
   if self.state == "idle" then
-    self:assertHoldNow(bandPercent)
+    self:beginRequest({ band = bandPercent, arg = 0, alt = altPercent, hold = true })
   else
-    self.holdPending = bandPercent  -- asserts once the in-flight pulse reaches idle (tick())
+    -- asserts once the in-flight pulse reaches idle (tick())
+    self.holdPending = { band = bandPercent, alt = altPercent }
   end
   return true
 end
@@ -105,8 +158,18 @@ end
 -- its optimistic UI flip is already correct for both cases, now that
 -- "queued" actually reaches the wire (see that function's own comment).
 function P:holdEnd()
+  if self.state == "settle" and self.settleFor ~= nil and self.settleFor.hold then
+    -- Released inside the bank settle: the rung never asserted. Convert to
+    -- a normal queued pulse (same reasoning as the holdPending case below)
+    -- so the robot still sees the tap, on the bank that is now parked.
+    local req = self.settleFor
+    self.settleFor = nil
+    self.state, self.stateSince = "idle", self.now()
+    self:press(req.band, 0, req.alt)
+    return "queued"
+  end
   if self.state == "hold" then
-    self.setCmd(0)
+    self.setCmd(self.idleCmd)
     self.setArg(0)
     self.state, self.stateSince = "idle", self.now()
     self.holdBand = nil
@@ -121,9 +184,9 @@ function P:holdEnd()
     -- -- main.lua's endStateHold flips its optimistic display for exactly
     -- this case (tap-classified release), so the wire must actually carry
     -- the tap for that flip to be truthful.
-    local band = self.holdPending
+    local req = self.holdPending
     self.holdPending = nil
-    self:press(band, 0)
+    self:press(req.band, 0, req.alt)
     return "queued"
   end
   return "noop"
@@ -139,8 +202,9 @@ function P:reset()
   self.current = nil
   self.holdPending = nil
   self.holdBand = nil
+  self.settleFor = nil
   self.state, self.stateSince = "idle", self.now()
-  self.setCmd(0)
+  self.setCmd(self.idleCmd)
   self.setArg(0)
 end
 
@@ -148,22 +212,35 @@ function P:tick()
   local nowMs = self.now()
   if self.state == "idle" then
     if self.holdPending ~= nil then
-      local band = self.holdPending
+      local req = self.holdPending
       self.holdPending = nil
-      self:assertHoldNow(band)
+      self:beginRequest({ band = req.band, arg = 0, alt = req.alt, hold = true })
       return
     end
     if self.head <= self.tail then
-      self.current = self.queue[self.head]
+      local q = self.queue[self.head]
       self.queue[self.head] = nil
       self.head = self.head + 1
-      self.setCmd(self.current.band)
-      self.setArg(self.current.arg)
-      self.state, self.stateSince = "assert", nowMs
+      self:beginRequest({ band = q.band, arg = q.arg, alt = q.alt, hold = false })
+    end
+  elseif self.state == "settle" then
+    -- Bank parked, ladder RELEASED: wait out the settle, then assert.
+    if nowMs - self.stateSince >= P.BANK_SETTLE_MS then
+      local req = self.settleFor
+      self.settleFor = nil
+      self.parkedAlt = req.alt  -- already published; assert without re-settling
+      if req.hold then
+        self:assertHoldNow(req.band)
+      else
+        self.current = { band = req.band, arg = req.arg or 0 }
+        self.setCmd(req.band)
+        self.setArg(req.arg or 0)
+        self.state, self.stateSince = "assert", nowMs
+      end
     end
   elseif self.state == "assert" then
     if nowMs - self.stateSince >= P.PULSE_MS then
-      self.setCmd(0)
+      self.setCmd(self.idleCmd)
       self.setArg(0)
       self.state, self.stateSince = "gap", nowMs
     end

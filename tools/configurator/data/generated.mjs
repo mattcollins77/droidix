@@ -133,6 +133,36 @@ export const lookOptions = {
   ]
 };
 
+export const protocol = {
+  "ALT_SBUS": [
+    172,
+    1050,
+    1811
+  ],
+  "BANKS": 3,
+  "FEEDBACK_BIT_MAX": 15,
+  "LADDER_SBUS": [
+    288,
+    376,
+    478,
+    580,
+    682,
+    784,
+    834,
+    886,
+    1090,
+    1192,
+    1294,
+    1396,
+    1498,
+    1600,
+    1702
+  ],
+  "MAX_SLOTS": 45,
+  "RELEASED_SBUS": 172,
+  "SLOTS_PER_BANK": 15
+};
+
 export const colorNames = [
   "blue",
   "green",
@@ -384,6 +414,7 @@ export const defaults = {
   },
   "buttonStyle": "chamfer",
   "channels": {
+    "alt": 16,
     "arg": 8,
     "cmd": 7
   },
@@ -700,5 +731,5 @@ export const defaults = {
   },
   "stats": [],
   "statusItems": [],
-  "version": 5
+  "version": 6
 };

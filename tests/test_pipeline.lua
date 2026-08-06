@@ -331,4 +331,108 @@ do
   t.ok(not p:busy(), "idle after the second holdEnd too")
 end
 
+-- ---- Protocol v3: bank (ALT) sequencing -------------------------------
+-- The robot latches the bank when the ladder value changes, and SBUS ships
+-- every channel in one frame, so moving both at once is a race. A bank
+-- change must therefore publish ALT first, hold the ladder RELEASED for
+-- BANK_SETTLE_MS, and only then assert the rung.
+do
+  local clk = 0
+  local cmdLog, altLog = {}, {}
+  local RELEASED = -100.061
+  local pipe3 = P.new{
+    now = function() return clk end,
+    setCmd = function(v) cmdLog[#cmdLog + 1] = { at = clk, v = v } end,
+    setArg = function() end,
+    setAlt = function(v) altLog[#altLog + 1] = { at = clk, v = v } end,
+    idleCmd = RELEASED,
+  }
+  local function run(ms) local target = clk + ms; while clk < target do clk = clk + 10; pipe3:tick() end end
+
+  -- First press ever: bank must be published, then settled, then asserted.
+  pipe3:press(-85.9, 0, -100.061)   -- bank 1, rung 1
+  pipe3:tick()
+  t.eq(#altLog, 1, "bank change publishes ALT once")
+  t.eq(altLog[1].v, -100.061, "...with the requested bank value")
+  t.eq(cmdLog[#cmdLog].v, RELEASED, "ladder stays RELEASED while the bank settles")
+
+  run(P.BANK_SETTLE_MS - 20)
+  t.eq(cmdLog[#cmdLog].v, RELEASED, "ladder is STILL released before the settle elapses")
+  run(40)
+  t.eq(cmdLog[#cmdLog].v, -85.9, "the rung asserts once the bank has settled")
+
+  -- Same bank again: no second ALT publish, and no settle delay.
+  run(P.PULSE_MS + P.IDLE_GAP_MS + 40)
+  local altCount = #altLog
+  pipe3:press(-75.2, 0, -100.061)   -- same bank, different rung
+  pipe3:tick()
+  t.eq(#altLog, altCount, "a press on the SAME bank never re-publishes ALT")
+  t.eq(cmdLog[#cmdLog].v, -75.2, "...and asserts immediately, with no settle")
+
+  -- A different bank settles again.
+  run(P.PULSE_MS + P.IDLE_GAP_MS + 40)
+  pipe3:press(-85.9, 0, 7.077)      -- bank 2
+  pipe3:tick()
+  t.eq(#altLog, altCount + 1, "a press on a DIFFERENT bank publishes ALT again")
+  t.eq(altLog[#altLog].v, 7.077, "...with bank 2's value")
+  t.eq(cmdLog[#cmdLog].v, RELEASED, "ladder released again for the new bank's settle")
+  run(P.BANK_SETTLE_MS + 20)
+  t.eq(cmdLog[#cmdLog].v, -85.9, "bank 2's rung asserts after its settle")
+end
+
+do
+  -- Idle is the INJECTED released value everywhere, never 0: after a pulse,
+  -- after a hold, and after reset().
+  local clk = 0
+  local cmdLog = {}
+  local RELEASED = -100.061
+  local pipe3 = P.new{
+    now = function() return clk end,
+    setCmd = function(v) cmdLog[#cmdLog + 1] = v end,
+    setArg = function() end,
+    idleCmd = RELEASED,
+  }
+  local function run(ms) local target = clk + ms; while clk < target do clk = clk + 10; pipe3:tick() end end
+
+  pipe3:press(-85.9, 0)            -- no alt: no settle
+  pipe3:tick()
+  run(P.PULSE_MS + 20)
+  t.eq(cmdLog[#cmdLog], RELEASED, "a finished pulse returns the ladder to RELEASED, not 0")
+
+  run(P.IDLE_GAP_MS + 20)   -- past the mandatory idle gap, back to idle
+  pipe3:holdStart(11.959)
+  t.eq(cmdLog[#cmdLog], 11.959, "hold asserts its rung")
+  pipe3:holdEnd()
+  t.eq(cmdLog[#cmdLog], RELEASED, "holdEnd returns the ladder to RELEASED")
+
+  pipe3:press(-85.9, 0)
+  pipe3:tick()
+  pipe3:reset()
+  t.eq(cmdLog[#cmdLog], RELEASED, "reset() publishes RELEASED")
+end
+
+do
+  -- Releasing during the bank settle still reaches the robot: the rung had
+  -- not asserted yet, so it becomes a queued tap on the now-parked bank.
+  local clk = 0
+  local cmdLog = {}
+  local RELEASED = -100.061
+  local pipe3 = P.new{
+    now = function() return clk end,
+    setCmd = function(v) cmdLog[#cmdLog + 1] = v end,
+    setArg = function() end,
+    setAlt = function() end,
+    idleCmd = RELEASED,
+  }
+  local function run(ms) local target = clk + ms; while clk < target do clk = clk + 10; pipe3:tick() end end
+
+  t.ok(pipe3:holdStart(-85.9, 7.077), "hold accepted, bank needs settling")
+  t.eq(cmdLog[#cmdLog], RELEASED, "ladder released during the settle")
+  t.eq(pipe3:holdEnd(), "queued", "releasing mid-settle converts the hold into a tap")
+  run(P.BANK_SETTLE_MS + P.PULSE_MS)
+  local sawRung = false
+  for _, v in ipairs(cmdLog) do if v == -85.9 then sawRung = true end end
+  t.ok(sawRung, "...and that tap actually reaches the wire")
+end
+
 t.done()

@@ -85,6 +85,11 @@ os.clock = function() return fakeClock end
 -- bar sits on top). Stub a reduced window like the real RC6 sim reports so
 -- the layout tests prove everything derives from getWindowSize, not the
 -- theme constants.
+-- Protocol v3 (2026-08-06): the LADDER channel idles at RELEASED (bottom of
+-- the range), not centre -- taken from the encoder itself so these tests
+-- can never assert a value the wire no longer uses.
+local RELEASED_IDLE = require("commands").RELEASED_PERCENT
+
 local simWinW, simWinH = 784, 426
 
 -- Resolution scaling (2026-08-05): paint() rescales the theme to the real
@@ -224,13 +229,70 @@ t.ok(type(toolDef.paint) == "function", "paint registered")
 t.ok(type(toolDef.event) == "function", "event registered")
 
 -- Protocol v2 (spec §2, Task 2): DroidixModeA/DroidixModeB are REMOVED --
--- CH9/CH10 freed, 2 registered sources total (main.lua's own init() comment).
-for _, name in ipairs({ "DroidixCmd", "DroidixArg" }) do
+-- CH9/CH10 freed. Protocol v3 adds DroidixAlt (the bank channel), so the
+-- console now publishes three sources: ladder, argument, bank.
+for _, name in ipairs({ "DroidixCmd", "DroidixArg", "DroidixAlt" }) do
   t.ok(sourceDefs[name] ~= nil, name .. " registered as a source")
   t.ok(#sourceDefs[name].key <= 7, name .. " key within 7-char LuaDoc limit")
 end
 t.ok(sourceDefs.DroidixModeA == nil, "DroidixModeA is no longer registered")
 t.ok(sourceDefs.DroidixModeB == nil, "DroidixModeB is no longer registered")
+
+-- ---- Protocol v3: a press in another bank names the bank FIRST ------------
+-- The whole point of the settle window is that the robot never reads a
+-- ladder rung against a bank that is still moving. This checks the actual
+-- published source values in order, not just the pipeline's internal state.
+do
+  local Commands = require "commands"
+  local bState = toolDef.create()
+  bState.boot.state = "done"
+
+  local cmdSrc, altSrc = { lastValue = nil }, { lastValue = nil }
+  function cmdSrc:value(x) self.lastValue = x end
+  function altSrc:value(x) self.lastValue = x end
+  local function readWire()
+    sourceDefs.DroidixCmd.wakeup(cmdSrc)
+    sourceDefs.DroidixAlt.wakeup(altSrc)
+    return cmdSrc.lastValue, altSrc.lastValue
+  end
+
+  local bank1 = Commands.percentFor(Commands.ALT_SBUS[1])
+  local bank2 = Commands.percentFor(Commands.ALT_SBUS[2])
+  local ladder, alt = readWire()
+  t.eq(ladder, RELEASED_IDLE, "bank test: an untouched console holds the ladder RELEASED")
+  t.eq(alt, bank1, "bank test: ...and parks the bank channel on bank 1")
+
+  -- Slot 16 is the first slot of bank 2, so this press must cross banks.
+  local target = nil
+  for _, c in ipairs(bState.commandTable.list) do
+    if c.slot and Commands.bankFor(c.slot) == 2 and c.kind ~= "proportional" then
+      target = c
+      break
+    end
+  end
+  t.ok(target ~= nil, "bank test: the default console has a command in bank 2 to press")
+
+  bState.pipe:press(Commands.ladderPercent(target.slot), 0, Commands.altPercent(target.slot))
+
+  -- First tick after the request: the bank has moved, the ladder has not.
+  toolDef.wakeup(bState)
+  ladder, alt = readWire()
+  t.eq(alt, bank2, "bank test: the bank channel moves to bank 2 on the first tick")
+  t.eq(ladder, RELEASED_IDLE,
+    "bank test: the ladder is STILL released while the bank settles (the robot never sees a rung against a moving bank)")
+
+  -- After the settle window the rung appears, with the bank already stable.
+  local asserted = false
+  for _ = 1, 10 do
+    toolDef.wakeup(bState)
+    ladder, alt = readWire()
+    if ladder ~= RELEASED_IDLE then asserted = true; break end
+  end
+  t.ok(asserted, "bank test: the rung asserts once the bank has settled")
+  t.near(ladder, Commands.ladderPercent(target.slot), 0.001,
+    "bank test: the asserted rung is this command's own ladder value")
+  t.eq(alt, bank2, "bank test: the bank is still bank 2 when the rung goes out")
+end
 
 -- ---- Task 5: model-screen widget registration ------------------------------
 -- Params VERIFIED against docs/luadoc-26.1.0-rc6/namespacesystem.html's
@@ -499,7 +561,7 @@ do
   widgetDef.destroy(dState)
 
   sourceDefs.DroidixCmd.wakeup(dCmdSrc)
-  t.eq(dCmdSrc.lastValue, 0, "destroy() resets CMD to 0 even though a pulse was live")
+  t.eq(dCmdSrc.lastValue, RELEASED_IDLE, "destroy() returns the ladder to RELEASED even though a pulse was live")
   t.ok(not dState.pipe:busy(), "destroy() leaves the pipeline idle")
   t.eq(dState.pipe:pending(), 0, "destroy() discards anything queued/in-flight")
   t.eq(dState.cfgDirty, false, "destroy() flushed the pending dirty config")
@@ -558,7 +620,7 @@ do
 
   t.ok(thState.tileMode, "tile-hold test: shrinking below the threshold engages tile mode")
   sourceDefs.DroidixCmd.wakeup(thCmdSrc)
-  t.eq(thCmdSrc.lastValue, 0,
+  t.eq(thCmdSrc.lastValue, RELEASED_IDLE,
     "tile-hold test: paint()'s tile-entry branch force-released the hold -- CMD published back at idle")
   t.ok(thState.stateHoldId == nil, "tile-hold test: state.stateHoldId cleared by the forced release")
   t.ok(not thState.pipe:busy(), "tile-hold test: pipeline idle after the forced release")
@@ -573,7 +635,7 @@ do
   local consumed = widgetDef.event(thState, EVT_TOUCH, TOUCH_END, tcx, tcy)
   t.ok(not consumed, "tile-hold test: a trailing TOUCH_END in tile mode with no active hold is unconsumed")
   sourceDefs.DroidixCmd.wakeup(thCmdSrc)
-  t.eq(thCmdSrc.lastValue, 0, "tile-hold test: still idle after the trailing TOUCH_END")
+  t.eq(thCmdSrc.lastValue, RELEASED_IDLE, "tile-hold test: still released after the trailing TOUCH_END")
   t.ok(not thState.pipe:busy(), "tile-hold test: pipeline still idle after the trailing TOUCH_END")
 
   widgetDef.destroy(thState)
@@ -622,7 +684,7 @@ do
   local consumed = widgetDef.event(behState, EVT_TOUCH, TOUCH_END, bcx, bcy)
   t.ok(consumed, "belt-and-braces test: a TOUCH_END for a still-live hold IS consumed even while tileMode is true")
   sourceDefs.DroidixCmd.wakeup(behCmdSrc)
-  t.eq(behCmdSrc.lastValue, 0, "belt-and-braces test: event()'s own guard released the band")
+  t.eq(behCmdSrc.lastValue, RELEASED_IDLE, "belt-and-braces test: event()'s own guard released the rung")
   t.ok(behState.stateHoldId == nil, "belt-and-braces test: event()'s own guard cleared state.stateHoldId")
   t.ok(not behState.pipe:busy(), "belt-and-braces test: pipeline idle after event()'s own guard")
 
@@ -1021,7 +1083,7 @@ local cmdSrc = { lastValue = nil }
 function cmdSrc:value(x) self.lastValue = x end
 
 sourceDefs.DroidixCmd.wakeup(cmdSrc)
-t.eq(cmdSrc.lastValue, 0, "CMD idle before any press")
+t.eq(cmdSrc.lastValue, RELEASED_IDLE, "ladder sits at RELEASED before any press")
 
 local cx = buttonRegion.x + buttonRegion.w // 2
 local cy = buttonRegion.y + buttonRegion.h // 2
@@ -1058,7 +1120,7 @@ t.eq(state.status.batt2Missing, true, "batt2Missing true with no source acquired
 
 for _ = 1, 20 do toolDef.wakeup(state) end  -- clear PULSE_MS(150) + IDLE_GAP_MS(100) at TICK_MS=20
 sourceDefs.DroidixCmd.wakeup(cmdSrc)
-t.eq(cmdSrc.lastValue, 0, "CMD source returns to idle after the pulse completes")
+t.eq(cmdSrc.lastValue, RELEASED_IDLE, "ladder returns to RELEASED after the pulse completes")
 t.ok(not state.pipe:busy(), "pipeline idle again")
 
 toolDef.paint(state)  -- final repaint must not error either
@@ -1168,9 +1230,13 @@ local scx = sliderRegion.x + (sliderRegion.w * 3) // 4
 local scy = sliderRegion.y + sliderRegion.h // 2
 toolDef.event(state, EVT_TOUCH, TOUCH_START, scx, scy)
 toolDef.event(state, EVT_TOUCH, TOUCH_END, scx, scy)
-toolDef.wakeup(state)  -- pipeline dequeues and asserts the band + arg mid-pulse
+-- Protocol v3: this slider sits in bank 2, so the press first parks the
+-- bank and waits out BANK_SETTLE_MS with the ladder RELEASED; the rung
+-- asserts a few ticks later. Tick past that before asserting anything.
+for _ = 1, 6 do toolDef.wakeup(state) end   -- 6 * 20ms = 120ms > BANK_SETTLE_MS
 sourceDefs.DroidixCmd.wakeup(cmdSrc)
-t.ok(cmdSrc.lastValue ~= 0, "CMD source asserts a live band again before close()")
+t.ok(cmdSrc.lastValue ~= 0 and cmdSrc.lastValue ~= RELEASED_IDLE,
+  "CMD source asserts a live rung again before close() (not idle, not RELEASED)")
 
 -- v3 (2026-08-04-droidix-v3-header): status.pageIdx/pageCount/posText are
 -- REMOVED (see this file's earlier v3 comment) -- state.router.activeKey
@@ -1200,7 +1266,7 @@ local writesBeforeClose = #savedWrites
 toolDef.close(state)
 
 sourceDefs.DroidixCmd.wakeup(cmdSrc)
-t.eq(cmdSrc.lastValue, 0, "close() resets CMD to 0 even though a pulse was live")
+t.eq(cmdSrc.lastValue, RELEASED_IDLE, "close() returns the ladder to RELEASED even though a pulse was live")
 sourceDefs.DroidixArg.wakeup(argSrc)
 t.eq(argSrc.lastValue, 0, "close() resets ARG to 0 even though a pulse was live")
 t.ok(not state.pipe:busy(), "close() leaves the pipeline idle")
@@ -1257,7 +1323,7 @@ do
   toolDef.close(chState)
 
   sourceDefs.DroidixCmd.wakeup(chCmdSrc)
-  t.eq(chCmdSrc.lastValue, 0, "close-mid-hold test: close() resets CMD to 0 even though a state hold was live")
+  t.eq(chCmdSrc.lastValue, RELEASED_IDLE, "close-mid-hold test: close() resets ladder to RELEASED even though a state hold was live")
   local chArgSrc = { lastValue = nil }
   function chArgSrc:value(x) self.lastValue = x end
   sourceDefs.DroidixArg.wakeup(chArgSrc)
@@ -1326,7 +1392,7 @@ t.ok(cmdSrc.lastValue ~= 0, "the band stays asserted across many ticks while sti
 -- deasserts immediately AND the local optimistic engaged flag flips on.
 toolDef.event(state, EVT_TOUCH, TOUCH_END, acx, acy)
 sourceDefs.DroidixCmd.wakeup(cmdSrc)
-t.eq(cmdSrc.lastValue, 0, "TOUCH_END deasserts the band immediately (holdEnd, not a lingering pulse)")
+t.eq(cmdSrc.lastValue, RELEASED_IDLE, "TOUCH_END deasserts the band immediately (holdEnd, not a lingering pulse)")
 t.eq(state.stateEngaged[regionA.cmd.id], true, "a tap-classified release toggles the local engaged flag on")
 t.eq(state.stateUnconfirmed[regionA.cmd.id], true,
   "a tap-classified toggle is marked unconfirmed (no feedbackBit configured on the default moods)")
@@ -1356,7 +1422,7 @@ do
   t.ok(cmdSrc.lastValue ~= 0, "hold test: band still asserted after 500ms of holding")
   toolDef.event(state, EVT_TOUCH, TOUCH_END, acx, acy)
   sourceDefs.DroidixCmd.wakeup(cmdSrc)
-  t.eq(cmdSrc.lastValue, 0, "hold test: band deasserts on release regardless of classification")
+  t.eq(cmdSrc.lastValue, RELEASED_IDLE, "hold test: band deasserts on release regardless of classification")
   t.eq(state.stateEngaged[regionA.cmd.id], false,
     "hold test: a hold-classified (>= 400ms) release does NOT flip the local optimistic engaged flag")
 end
@@ -1390,7 +1456,7 @@ do
 
   toolDef.event(state, EVT_TOUCH, TOUCH_END, acx, acy)  -- release regionA cleanly
   sourceDefs.DroidixCmd.wakeup(cmdSrc)
-  t.eq(cmdSrc.lastValue, 0, "reject test: releasing the first (accepted) hold still deasserts cleanly")
+  t.eq(cmdSrc.lastValue, RELEASED_IDLE, "reject test: releasing the first (accepted) hold still deasserts cleanly")
   t.ok(not state.pipe:busy(), "reject test: pipeline idle again after the accepted hold's own release")
 
   system.playHaptic = realHaptic
@@ -1478,10 +1544,13 @@ do
   -- must follow it onto the wire -- BOTH reach the published CMD source, in
   -- order.
   local sawIdleBetween, sawStateBand, stateBand = false, false, nil
-  for _ = 1, 30 do
+  -- Protocol v3: "idle between presses" is the ladder at RELEASED, and the
+  -- two commands may sit in different banks, so allow for the settle by
+  -- ticking longer.
+  for _ = 1, 60 do
     toolDef.wakeup(mxState)
     sourceDefs.DroidixCmd.wakeup(mxCmdSrc)
-    if mxCmdSrc.lastValue == 0 then
+    if mxCmdSrc.lastValue == RELEASED_IDLE then
       sawIdleBetween = true
     elseif sawIdleBetween and mxCmdSrc.lastValue ~= momentaryBand then
       sawStateBand = true
@@ -1495,7 +1564,7 @@ do
 
   for _ = 1, 20 do toolDef.wakeup(mxState) end
   sourceDefs.DroidixCmd.wakeup(mxCmdSrc)
-  t.eq(mxCmdSrc.lastValue, 0, "mixed-page test: pipeline settles back to idle once both pulses complete")
+  t.eq(mxCmdSrc.lastValue, RELEASED_IDLE, "mixed-page test: pipeline settles back to idle once both pulses complete")
   t.ok(not mxState.pipe:busy(), "mixed-page test: pipeline idle, nothing stuck")
   t.eq(mxState.stateEngaged["stap1"], true, "mixed-page test: state renders engaged after both reach the wire")
 
@@ -1600,7 +1669,7 @@ do
     "clock test: 50ms-per-tick os.clock deltas clear PULSE_MS+IDLE_GAP_MS(250ms) in a handful of " ..
     "wakeups, not the ~13 the plain TICK_MS(20ms) accumulator would need")
   sourceDefs.DroidixCmd.wakeup(clkCmdSrc)
-  t.eq(clkCmdSrc.lastValue, 0, "clock test: CMD source idle again once the clock-driven pulse completes")
+  t.eq(clkCmdSrc.lastValue, RELEASED_IDLE, "clock test: CMD source idle again once the clock-driven pulse completes")
 
   -- Restore/clear per the brief: os.clock = nil (stub function gone
   -- entirely) so later sections aren't polluted by a lingering fakeClock.
@@ -1684,7 +1753,7 @@ do
   registeredSources["drxcmd"].doneFn(doneCmdSrc)  -- simulate ETHOS tearing the source down
 
   sourceDefs.DroidixCmd.wakeup(doneCmdSrc)
-  t.eq(doneCmdSrc.lastValue, 0, "done handler zeroed the published cmd value")
+  t.eq(doneCmdSrc.lastValue, RELEASED_IDLE, "done handler zeroed the published cmd value")
 
   toolDef.close(doneState)  -- tidy up: return the shared `out` table to idle for any later assertions
 end
@@ -2769,7 +2838,7 @@ do
   -- no bearing on this).
   toolDef.event(shState, EVT_TOUCH, TOUCH_END, scx, scy)
   sourceDefs.DroidixCmd.wakeup(shCmdSrc)
-  t.eq(shCmdSrc.lastValue, 0, "switch-vs-hold test: TOUCH_END after the page change still deasserts the band")
+  t.eq(shCmdSrc.lastValue, RELEASED_IDLE, "switch-vs-hold test: TOUCH_END after the page change still deasserts the band")
   t.ok(shState.stateHoldId == nil, "switch-vs-hold test: TOUCH_END after the page change clears stateHoldId")
   t.ok(not shState.pipe:busy(), "switch-vs-hold test: pipeline idle after the trailing TOUCH_END")
 
@@ -3736,9 +3805,13 @@ do
 
   local dbg = nil
   for _, t2 in ipairs(texts) do
-    if t2.s:find("CMD ", 1, true) and t2.s:find("ARG ", 1, true) then dbg = t2 end
+    -- Protocol v3: the overlay reports the raw SBUS on the ladder channel,
+    -- the bank channel and the slider, so a robot-side capture can be read
+    -- straight off the screen.
+    if t2.s:find("LAD ", 1, true) and t2.s:find("ALT ", 1, true)
+      and t2.s:find("ARG ", 1, true) then dbg = t2 end
   end
-  t.ok(dbg ~= nil, "debug overlay: the CMD/ARG line is drawn when debugOverlay is on")
+  t.ok(dbg ~= nil, "debug overlay: the LAD/ALT/ARG line is drawn when debugOverlay is on")
 
   local stripTop = Theme.STRIP_AT_BOTTOM and (simWinH - Theme.STRIP_H) or 0
   local stripBottom = stripTop + Theme.STRIP_H
@@ -3785,7 +3858,7 @@ do
 
   t.ok(hState.stateHoldId == nil, "stuck-hold test: the watchdog ended the abandoned hold")
   sourceDefs.DroidixCmd.wakeup(cmdSrc)
-  t.eq(cmdSrc.lastValue, 0, "stuck-hold test: the wire returns to idle -- the robot stops seeing the command")
+  t.eq(cmdSrc.lastValue, RELEASED_IDLE, "stuck-hold test: the wire returns to idle -- the robot stops seeing the command")
   t.ok(hState.pressedId == nil, "stuck-hold test: the button stops looking pressed")
   t.ok(hState.stateEngaged[stateRegion.cmd.id] ~= true,
     "stuck-hold test: an abandoned hold does NOT optimistically flip the state (that is tap-only)")

@@ -35,7 +35,7 @@ t.ok(type(d.pageTitles) == "table" and next(d.pageTitles) == nil, "pageTitles em
 -- Protocol v2 (2026-08-04-droidix-protocol-v2, Task 1): bumped again to v5
 -- -- kind="latched" command entries migrate to "state" (mode/modeValue/
 -- toggleBit dropped), a real value rewrite fillMissing() can't do alone.
-t.eq(C.VERSION, 5, "config version bumped to 5 (protocol v2: latched -> state migration)")
+t.eq(C.VERSION, 6, "config version bumped to 6 (protocol v3: ladder + bank, 45-slot ceiling)")
 t.ok(type(d.commands) == "table" and next(d.commands) == nil,
   "commands empty by default (empty = 'use built-ins', seeded by main.resolveCommands)")
 
@@ -308,27 +308,28 @@ end
 -- entry that would trip the same whole-array pcall failure this fix
 -- exists to prevent.
 do
+  local MAX = Commands.MAX_SLOTS   -- 45 under protocol v3 (3 banks of 15)
   local full = { version = 4, commands = {} }
-  for s = 1, 64 do
+  for s = 1, MAX do
     full.commands[s] = { id = "m" .. s, label = "M" .. s, kind = "momentary", slot = s, page = "sounds" }
   end
-  full.commands[65] = { id = "orphan", label = "Orphan", kind = "latched", mode = "A", modeValue = 5, page = "moods" }
+  full.commands[MAX + 1] = { id = "orphan", label = "Orphan", kind = "latched", mode = "A", modeValue = 5, page = "moods" }
 
   local migrated = C.migrate(full)
-  t.eq(#migrated.commands, 64, "with all 64 slots already claimed, the unassignable latched entry is dropped (64 survive, not 65 and not 0)")
+  t.eq(#migrated.commands, MAX, "with every slot already claimed, the unassignable latched entry is dropped (all others survive)")
   local sawOrphan = false
   for _, cmd in ipairs(migrated.commands) do
     if cmd.id == "orphan" then sawOrphan = true end
   end
   t.ok(not sawOrphan, "the slot-exhausted entry ('orphan') is the one dropped")
-  for s = 1, 64 do
+  for s = 1, MAX do
     t.eq(migrated.commands[s].id, "m" .. s, "surviving entry " .. s .. " is untouched by the exhaustion fallback")
   end
 
-  -- The surviving 64 entries still pass the real M.define() -- the drop
-  -- must leave a fully valid array behind, not just a shorter broken one.
+  -- The survivors still pass the real M.define() -- the drop must leave a
+  -- fully valid array behind, not just a shorter broken one.
   local defineOk = pcall(Commands.define, migrated.commands)
-  t.ok(defineOk, "the 64 surviving entries (after the exhaustion drop) still pass the real commands.define()")
+  t.ok(defineOk, "the surviving entries (after the exhaustion drop) still pass the real commands.define()")
 end
 
 -- ---- v5 migration, part 2: page-key remap (protocol v2, Task 2) -----------
@@ -649,6 +650,41 @@ do
   -- A user-set value survives migration untouched.
   local custom = C.migrate({ version = 5, holdTimeoutMs = 5000 })
   t.eq(custom.holdTimeoutMs, 5000, "a user's own hold timeout is preserved")
+end
+
+-- ---- v6 migration: the 45-slot ceiling (protocol v3) --------------------
+-- v2 allowed slots up to 64; v3's ladder+bank wire can only express 45. An
+-- out-of-range slot fails commands.define(), which would fail the WHOLE
+-- array and reseed the user's console from defaults -- so those entries are
+-- folded onto free slots in range instead.
+do
+  t.eq(C.defaults().channels.alt, 16, "the bank channel defaults to CH16")
+
+  local cfg6 = C.migrate({ version = 5, commands = {
+    { id = "a", label = "A", kind = "momentary", slot = 1,  page = "page1" },
+    { id = "b", label = "B", kind = "momentary", slot = 50, page = "page1" },  -- out of range
+    { id = "c", label = "C", kind = "momentary", slot = 64, page = "page1" },  -- out of range
+  }})
+  t.eq(#cfg6.commands, 3, "in-range and out-of-range entries all survive")
+  t.eq(cfg6.commands[1].slot, 1, "an in-range slot is left exactly where it was")
+  t.ok(cfg6.commands[2].slot >= 1 and cfg6.commands[2].slot <= Commands.MAX_SLOTS,
+    "an out-of-range slot is folded into range (got " .. tostring(cfg6.commands[2].slot) .. ")")
+  t.ok(cfg6.commands[3].slot >= 1 and cfg6.commands[3].slot <= Commands.MAX_SLOTS,
+    "...and so is the next one")
+  t.ok(cfg6.commands[2].slot ~= cfg6.commands[3].slot, "the folded entries do not collide with each other")
+  t.ok(cfg6.commands[2].slot ~= 1 and cfg6.commands[3].slot ~= 1, "nor with the slot already claimed")
+  t.ok(pcall(Commands.define, cfg6.commands), "the migrated array passes the real commands.define()")
+
+  -- Ordering is preserved -- a remap must not reshuffle the user's console.
+  t.eq(cfg6.commands[1].id, "a", "array order is preserved (1)")
+  t.eq(cfg6.commands[2].id, "b", "array order is preserved (2)")
+  t.eq(cfg6.commands[3].id, "c", "array order is preserved (3)")
+
+  -- Nothing to fold: an already-valid config passes through untouched.
+  local clean = C.migrate({ version = 5, commands = {
+    { id = "x", label = "X", kind = "momentary", slot = 45, page = "page1" },
+  }})
+  t.eq(clean.commands[1].slot, 45, "slot 45 is in range under v3 and is not touched")
 end
 
 t.done()

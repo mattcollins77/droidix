@@ -527,11 +527,22 @@
   .field-row .field { flex: 1 1 0; }
   .checkbox-field { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-bottom: 8px; }
   #prop-empty { color: var(--text-dim); font-style: italic; }
-  #slot-grid {
+  .slot-bank { margin-bottom: 10px; }
+  .slot-bank-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    margin-bottom: 4px;
+  }
+  .slot-bank-head .slot-bank-count { letter-spacing: 0; text-transform: none; }
+  .slot-bank-grid {
     display: grid;
     grid-template-columns: repeat(8, 1fr);
     gap: 4px;
-    margin-bottom: 10px;
   }
   .slot-chip {
     background: var(--hull);
@@ -785,8 +796,9 @@
           </div>
           <div class="field-row" id="prop-slot-wrap">
             <div class="field">
-              <label for="prop-slot" id="prop-slot-label">Slot (1-64)</label>
-              <input id="prop-slot" type="number" min="1" max="64" step="1" />
+              <label for="prop-slot" id="prop-slot-label">Slot (1-45)</label>
+              <input id="prop-slot" type="number" min="1" max="45" step="1" />
+              <div id="prop-slot-wire" class="hint-text"></div>
             </div>
           </div>
           <!-- Protocol v2: feedbackBit (state kind only) -- optional int
@@ -817,7 +829,11 @@
       <div class="pane" id="pane-layout" hidden>
       <section class="panel" id="panel-slots">
         <h2>Slot manager</h2>
-        <div id="slot-grid"></div>
+        <p class="hint-text">Slots 1-15 are bank 1, 16-30 bank 2, 31-45 bank 3.
+          The radio sends 15 button values on the command channel and names the
+          bank on the bank channel. Staying inside one bank makes every press
+          instant; crossing banks costs an extra 50 ms while the bank settles.</p>
+        <div id="slot-banks"></div>
       </section>
 
       <details class="panel" id="panel-feedbackbits">
@@ -889,6 +905,7 @@
         <div class="field-row">
           <div class="field"><label for="set-ch-cmd">Ch: Cmd</label><input id="set-ch-cmd" type="number" min="1" /></div>
           <div class="field"><label for="set-ch-arg">Ch: Arg</label><input id="set-ch-arg" type="number" min="1" /></div>
+          <div class="field"><label for="set-ch-alt">Ch: Bank</label><input id="set-ch-alt" type="number" min="1" /></div>
         </div>
         <div class="field"><label for="set-src-batt1">Source: Battery 1</label><input id="set-src-batt1" type="text" /></div>
         <div class="field"><label for="set-src-batt2">Source: Battery 2</label><input id="set-src-batt2" type="text" /></div>

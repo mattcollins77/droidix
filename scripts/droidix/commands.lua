@@ -6,23 +6,74 @@ local M = {}
 
 M.SBUS_CENTER = 992
 M.SBUS_PER_PERCENT = 8.195   -- nominal FrSky mapping; verify on channel monitor
-M.IDLE_PERCENT = 0
-M.IDLE_BAND_HALF_PERCENT = 8
--- Geometry v2 (2026-08-04-droidix-protocol-v2, spec §2): 64 slots total, 32
--- per side -- CH9/CH10 (the old ModeA/ModeB channels) are freed by the
--- kind=state rewrite (Task 2 removed out.modeA/out.modeB and the
--- DroidixModeA/DroidixModeB sources from main.lua entirely), so the full
--- CMD band span is repartitioned for double the slots instead.
--- FIRST_BAND_PERCENT = 10% idle clearance +
--- half a band spacing = 10 + 2.8125/2 = 11.40625; BAND_SPACING_PERCENT =
--- 90% usable span / 32 slots per side = 2.8125 (~23 SBUS steps between
--- bands -- SBUS is digital/exact, so the robot's existing hysteresis +
--- N-stable-frames debounce rules stand unchanged against the tighter
--- spacing). Idle band (IDLE_BAND_HALF_PERCENT, above) is UNCHANGED at ±8%.
-M.SLOTS_PER_SIDE = 32
-M.MAX_SLOTS = 64
-M.FIRST_BAND_PERCENT = 11.40625  -- 10 + BAND_SPACING_PERCENT/2
-M.BAND_SPACING_PERCENT = 2.8125  -- 90 / 32
+
+-- ---------------------------------------------------------------------
+-- Protocol v3 (2026-08-06): ladder + bank
+-- ---------------------------------------------------------------------
+-- Replaces the v2 64-slot band table. Two channels carry a button press:
+--
+--   LADDER (CH7 by default) -- one of 15 discrete values, or RELEASED
+--   ALT    (CH16 by default) -- which bank of 15 those values refer to
+--
+-- 3 banks x 15 slots = 45 buttons. The receiving firmware matches the
+-- ladder value against its own table and reads the bank off a couple of
+-- thresholds, so the values below are NOT ours to nudge: they are the
+-- robot's decode table, quoted exactly. Everything here is raw SBUS; the
+-- radio publishes percentages, so percentFor() converts (exactly -- every
+-- value below round-trips to itself through this mapping).
+M.SLOTS_PER_BANK = 15
+M.BANKS = 3
+M.MAX_SLOTS = M.SLOTS_PER_BANK * M.BANKS   -- 45 buttons, numbered 1..45
+
+-- The ladder, slot 1..15. Note 6/7/8 sit only 50-52 counts apart, which is
+-- why nothing may smooth, ramp or interpolate this channel.
+M.LADDER_SBUS = { 288, 376, 478, 580, 682, 784, 834, 886,
+                  1090, 1192, 1294, 1396, 1498, 1600, 1702 }
+-- Nothing pressed. Deliberately at the bottom of the range, not the centre.
+M.RELEASED_SBUS = 172
+-- Bank 1/2/3. 1050 (not 992) for bank 2: the firmware's boundary is 900,
+-- and centre clears it by only 92 counts, where 1050 sits mid-window with
+-- ~150 counts either side.
+M.ALT_SBUS = { 172, 1050, 1811 }
+
+--- M.percentFor(sbus) -> the source value that lands on this raw SBUS word.
+function M.percentFor(sbus)
+  return (sbus - M.SBUS_CENTER) / M.SBUS_PER_PERCENT
+end
+
+M.RELEASED_PERCENT = M.percentFor(M.RELEASED_SBUS)
+
+--- M.bankFor(button) -> 1..3, which bank a 1..45 button lives in.
+function M.bankFor(button)
+  return (button - 1) // M.SLOTS_PER_BANK + 1
+end
+
+--- M.slotInBank(button) -> 1..15, its rung on the ladder.
+function M.slotInBank(button)
+  return (button - 1) % M.SLOTS_PER_BANK + 1
+end
+
+local function checkButton(button)
+  if type(button) ~= "number" or button < 1 or button > M.MAX_SLOTS or button % 1 ~= 0 then
+    error("slot out of range 1.." .. M.MAX_SLOTS .. ": " .. tostring(button))
+  end
+end
+
+--- M.ladderPercent(button) -> the LADDER value for this button.
+function M.ladderPercent(button)
+  checkButton(button)
+  return M.percentFor(M.LADDER_SBUS[M.slotInBank(button)])
+end
+
+--- M.altPercent(button) -> the ALT (bank) value for this button.
+function M.altPercent(button)
+  checkButton(button)
+  return M.percentFor(M.ALT_SBUS[M.bankFor(button)])
+end
+
+-- Kept under its v2 name so every caller that just wants "the wire value
+-- for this button" keeps working; the bank now travels alongside it.
+M.bandPercent = M.ladderPercent
 
 -- Protocol v2: "latched" is retired from the live kind set -- it survives
 -- ONLY as a migration input (config.lua's v5 migration converts an old
@@ -72,16 +123,6 @@ M.COLOR_NAMES = { orange = true, green = true, blue = true, red = true, steel = 
 -- normal face rendering with a debug note), not a config-load-time error.
 -- The one thing THIS module does enforce is the LABEL-kind exclusion above
 -- (a label has no face to put an image on).
-
-function M.bandPercent(slot)
-  if type(slot) ~= "number" or slot < 1 or slot > M.MAX_SLOTS or slot % 1 ~= 0 then
-    error("slot out of range 1.." .. M.MAX_SLOTS .. ": " .. tostring(slot))
-  end
-  if slot <= M.SLOTS_PER_SIDE then
-    return -(M.FIRST_BAND_PERCENT + (slot - 1) * M.BAND_SPACING_PERCENT)
-  end
-  return M.FIRST_BAND_PERCENT + (slot - M.SLOTS_PER_SIDE - 1) * M.BAND_SPACING_PERCENT
-end
 
 function M.sbusValue(percent)
   return math.floor(M.SBUS_CENTER + percent * M.SBUS_PER_PERCENT + 0.5)

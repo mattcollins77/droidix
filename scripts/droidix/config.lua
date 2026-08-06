@@ -49,7 +49,7 @@ local C = {}
 -- a SEPARATE migration step Task 2 owns, deliberately NOT done here --
 -- C.migrate()'s own comment documents why this stays a chain of small,
 -- independent steps rather than one growing function.
-C.VERSION = 5
+C.VERSION = 6
 
 -- Protocol v2 (spec §2, Task 1): CH9/CH10 (the old ModeA/ModeB channels) are
 -- FREED -- main.lua no longer registers DroidixModeA/DroidixModeB sources at
@@ -64,7 +64,8 @@ C.VERSION = 5
 function C.defaults()
   return {
     version = C.VERSION,
-    channels = { cmd = 7, arg = 8 },
+    -- Protocol v3: `alt` is the bank channel (CH16 by default).
+    channels = { cmd = 7, arg = 8, alt = 16 },
     batt = { low = 11.1, critical = 10.5, hyst = 0.1 },
     announce = {},        -- event name -> false to disable (absent = enabled)
     debugOverlay = false,
@@ -251,7 +252,8 @@ end
 -- array, rather than emitting a slot-less entry that would trip the same
 -- whole-array pcall failure this fix exists to prevent.
 --
--- MAX_SLOTS is a local literal (64), not `require`d from commands.lua --
+-- MAX_SLOTS is a local literal (45 under protocol v3 -- 3 banks of 15; it
+-- was 64 under v2's band table), not `require`d from commands.lua --
 -- config.lua deliberately stays a standalone, dependency-free module (no
 -- other function here requires/dofiles a sibling script/droidix module);
 -- test_config.lua's own migration tests assert the assigned slots land in
@@ -266,7 +268,7 @@ end
 -- unlike fillMissing's in-place convention, this one CAN change the
 -- array's length (the slot-exhaustion drop above), so the caller must use
 -- the return value rather than assume in-place mutation alone is enough.
-local MIGRATE_MAX_SLOTS = 64
+local MIGRATE_MAX_SLOTS = 45
 
 local function migrateLatchedCommands(commands)
   if type(commands) ~= "table" then return commands end
@@ -434,11 +436,62 @@ local function migratePageTitles(pageTitles)
   return out
 end
 
+-- v6 (protocol v3, 2026-08-06): the slot ceiling dropped from 64 to 45 (3
+-- banks of 15). An existing config can therefore carry slots the wire can
+-- no longer express -- and an out-of-range slot fails commands.define(),
+-- which would fail the WHOLE array and reseed the user's console from
+-- defaults. So each offending entry is folded onto the first free slot in
+-- range instead, preserving array order; only an entry that cannot be
+-- placed at all (every slot claimed) is dropped, the same convention the
+-- latched migration above already uses. Slot numbers ARE the button
+-- numbers the robot decodes, so this is a real remap: it is called out in
+-- the docs, and the alternative (silently invalidating the config) is
+-- worse.
+local function migrateSlotCeiling(commands)
+  if type(commands) ~= "table" then return commands end
+  local claimed = {}
+  for _, c in ipairs(commands) do
+    if type(c) == "table" and type(c.slot) == "number" and c.slot >= 1 and c.slot <= MIGRATE_MAX_SLOTS then
+      claimed[c.slot] = true
+    end
+  end
+  local function firstFree()
+    for slot = 1, MIGRATE_MAX_SLOTS do
+      if not claimed[slot] then return slot end
+    end
+    return nil
+  end
+  -- Fold in place, and only rebuild the array if something genuinely has to
+  -- be dropped. A map-shaped or already-valid `commands` therefore comes
+  -- back BY REFERENCE, unchanged -- the same pass-through contract
+  -- migrateLatchedCommands keeps, which a downstream guard relies on.
+  local dropped = false
+  for _, c in ipairs(commands) do
+    if type(c) == "table" and type(c.slot) == "number" and c.slot > MIGRATE_MAX_SLOTS then
+      local slot = firstFree()
+      if slot then
+        c.slot = slot
+        claimed[slot] = true
+      else
+        dropped = true
+      end
+    end
+  end
+  if not dropped then return commands end
+  local out = {}
+  for _, c in ipairs(commands) do
+    local unplaceable = type(c) == "table" and type(c.slot) == "number" and c.slot > MIGRATE_MAX_SLOTS
+    if not unplaceable then out[#out + 1] = c end
+  end
+  return out
+end
+
 function C.migrate(tbl)
   if type(tbl) ~= "table" then return C.defaults() end
   -- version-specific migrations chain here as C.VERSION grows
   tbl.commands = migrateLatchedCommands(tbl.commands)
   tbl.commands = migratePageKeys(tbl.commands)
+  tbl.commands = migrateSlotCeiling(tbl.commands)
   tbl.pageTitles = migratePageTitles(tbl.pageTitles)
   fillMissing(tbl, C.defaults())
   tbl.version = C.VERSION

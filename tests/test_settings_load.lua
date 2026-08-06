@@ -274,7 +274,7 @@ do
   -- not permanently wedged by the earlier failure.
   tapGear(gState)
   t.ok(gState.settingsOpen, "a later gear tap succeeds normally after an earlier failed attempt")
-  t.eq(#formLines, 14, "the successfully-rebuilt form has its normal 14 lines")
+  t.eq(#formLines, 15, "the successfully-rebuilt form has its normal 15 lines")
 
   -- formClearCount is a file-wide shared counter (the `form` stub's single
   -- surface, standing in for ETHOS's one native form) that the "Close
@@ -293,11 +293,13 @@ tapGear()
 t.ok(state.settingsOpen, "gear tap opens the settings overlay (state.settingsOpen)")
 t.eq(state.router.activeKey, "page1",
   "opening settings does NOT change the router's active page -- it's an overlay, not a page")
-t.eq(#formLines, 14, "settings form has exactly 14 lines (Close button + 6 original + 7 source pickers)")
+t.eq(#formLines, 15, "settings form has exactly 15 lines (Close button + 7 settings + 7 source pickers)")
 
 local expectedLabels = {
   "",  -- Close button row (brief-mandated: FIRST)
-  "CMD channel", "ARG channel", "Battery low (V)", "Battery critical (V)",
+  -- Protocol v3: the bank channel sits with the other two channel numbers.
+  "CMD channel", "ARG channel", "Bank channel",
+  "Battery low (V)", "Battery critical (V)",
   "Debug overlay", "Announce page changes",
   "Battery 1 source", "Battery 2 source", "RSSI source", "Drive switch source",
   "Page switch source",
@@ -325,20 +327,26 @@ t.eq(cmdField.getValue(), state.cfg.channels.cmd, "CMD getter reads state.cfg.ch
 local argField = formLines[3].fields[1]
 t.eq(argField.getValue(), state.cfg.channels.arg, "ARG getter reads state.cfg.channels.arg")
 
-local battLowField = formLines[4].fields[1]
+local bankField = formLines[4].fields[1]
+t.eq(bankField.kind, "number", "bank field is a number field")
+t.eq(bankField.min, 1, "bank field min")
+t.eq(bankField.max, 24, "bank field max")
+t.eq(bankField.getValue(), state.cfg.channels.alt, "bank getter reads state.cfg.channels.alt")
+
+local battLowField = formLines[5].fields[1]
 t.eq(battLowField.kind, "number", "batt low field is a number field")
 t.eq(battLowField.min, 60, "batt low field min (6.0V)")
 t.eq(battLowField.max, 260, "batt low field max (26.0V)")
 t.eq(battLowField.getValue(), math.floor(state.cfg.batt.low * 10), "batt low getter (tenths of a volt)")
 
-local battCritField = formLines[5].fields[1]
+local battCritField = formLines[6].fields[1]
 t.eq(battCritField.getValue(), math.floor(state.cfg.batt.critical * 10), "batt critical getter")
 
-local debugField = formLines[6].fields[1]
+local debugField = formLines[7].fields[1]
 t.eq(debugField.kind, "boolean", "debug overlay field is a boolean field")
 t.eq(debugField.getValue(), state.cfg.debugOverlay, "debug overlay getter reads state.cfg.debugOverlay")
 
-local announceField = formLines[7].fields[1]
+local announceField = formLines[8].fields[1]
 t.eq(announceField.kind, "boolean", "announce field is a boolean field")
 t.eq(announceField.getValue(), state.bus:isEnabled("pageChanged"), "announce getter reads bus state")
 
@@ -349,31 +357,31 @@ t.eq(announceField.getValue(), state.bus:isEnabled("pageChanged"), "announce get
 -- exercising that path proves the field tolerates an unresolved source
 -- rather than erroring (see addSourcePicker's LuaDoc-evidence comment in
 -- main.lua for why nil is a documented-safe value here).
-local batt1Picker = formLines[8].fields[1]
+local batt1Picker = formLines[9].fields[1]
 t.eq(batt1Picker.kind, "source", "batt1 picker is a source field")
 t.eq(batt1Picker.getValue(), nil, "batt1 picker getter tolerates an unresolved source")
 
-local batt2Picker = formLines[9].fields[1]
+local batt2Picker = formLines[10].fields[1]
 t.eq(batt2Picker.kind, "source", "batt2 picker is a source field")
 
-local rssiPicker = formLines[10].fields[1]
+local rssiPicker = formLines[11].fields[1]
 t.eq(rssiPicker.kind, "source", "rssi picker is a source field")
 
-local drivePicker = formLines[11].fields[1]
+local drivePicker = formLines[12].fields[1]
 t.eq(drivePicker.kind, "source", "drive picker is a source field")
 
 -- Task 4: switch page-cycling source picker.
-local pageSwitchPicker = formLines[12].fields[1]
+local pageSwitchPicker = formLines[13].fields[1]
 t.eq(pageSwitchPicker.kind, "source", "pageSwitch picker is a source field")
 t.eq(pageSwitchPicker.getValue(), nil, "pageSwitch picker getter tolerates an unresolved/disabled source")
 
 -- Protocol v2 (Task 2, spec §3): stateFeedback/errorFlags pickers -- LAST
 -- two rows, appended after pageSwitch (buildSettingsForm).
-local stateFeedbackPicker = formLines[13].fields[1]
+local stateFeedbackPicker = formLines[14].fields[1]
 t.eq(stateFeedbackPicker.kind, "source", "stateFeedback picker is a source field")
 t.eq(stateFeedbackPicker.getValue(), nil, "stateFeedback picker getter tolerates an unresolved/disabled source")
 
-local errorFlagsPicker = formLines[14].fields[1]
+local errorFlagsPicker = formLines[15].fields[1]
 t.eq(errorFlagsPicker.kind, "source", "errorFlags picker is a source field")
 t.eq(errorFlagsPicker.getValue(), nil, "errorFlags picker getter tolerates an unresolved/disabled source")
 
@@ -488,7 +496,7 @@ t.eq(saved2.announce.pageChanged, false, "final save reflects the announce toggl
 
 -- Re-opening settings rebuilds it fresh.
 tapGear()
-t.eq(#formLines, 14, "re-opening settings rebuilds the form")
+t.eq(#formLines, 15, "re-opening settings rebuilds the form")
 t.eq(formLines[2].fields[1].getValue(), 12, "rebuilt form's CMD getter reflects the earlier edit")
 
 -- ---- Source picker setter: persists the picked source's name, clears the
@@ -500,7 +508,7 @@ t.eq(formLines[2].fields[1].getValue(), 12, "rebuilt form's CMD getter reflects 
 -- always returns nil, so state.sources.batt1 would already be nil anyway).
 state.sources.batt1 = { name = function() return "OldCached" end }
 
-local batt1PickerRebuilt = formLines[8].fields[1]
+local batt1PickerRebuilt = formLines[9].fields[1]
 local savedBeforePicker = #savedWrites
 t.eq(state.cfgDirty, false, "not dirty before the picker edit")
 
@@ -569,15 +577,15 @@ do
   state.status.errorMask = (1 << 0) | (1 << 3)  -- bits 0 and 3 set
   tapGear()  -- opens settings, rebuilding the form fresh
   t.ok(state.settingsOpen, "error-labels test: settings open")
-  t.eq(#formLines, 17, "settings form gains 3 extra rows while 2 error bits are active (14 base + 'Active errors' header + 2 labels)")
-  t.eq(formLines[15].label, "Active errors", "row 15 is the 'Active errors' section header")
-  t.eq(formLines[16].label, state.errorBitLabels[0], "row 16 is bit 0's resolved label")
-  t.eq(formLines[17].label, state.errorBitLabels[3], "row 17 is bit 3's resolved label")
+  t.eq(#formLines, 18, "settings form gains 3 extra rows while 2 error bits are active (15 base + 'Active errors' header + 2 labels)")
+  t.eq(formLines[16].label, "Active errors", "row 16 is the 'Active errors' section header")
+  t.eq(formLines[17].label, state.errorBitLabels[0], "row 17 is bit 0's resolved label")
+  t.eq(formLines[18].label, state.errorBitLabels[3], "row 18 is bit 3's resolved label")
 
   tapGear()  -- close
   state.status.errorMask = 0
   tapGear()  -- re-open with no active errors
-  t.eq(#formLines, 14, "no extra rows once errorMask is back to 0 (rebuilt fresh on entry, not stuck from the prior open)")
+  t.eq(#formLines, 15, "no extra rows once errorMask is back to 0 (rebuilt fresh on entry, not stuck from the prior open)")
   tapGear()  -- close, tidy up
 end
 

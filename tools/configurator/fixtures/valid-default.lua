@@ -10,6 +10,7 @@
   },
   ["buttonStyle"] = "chamfer",
   ["channels"] = {
+    ["alt"] = 16,
     ["arg"] = 8,
     ["cmd"] = 7,
   },
@@ -331,5 +332,5 @@
   },
   ["statusItems"] = {
   },
-  ["version"] = 5,
+  ["version"] = 6,
 }

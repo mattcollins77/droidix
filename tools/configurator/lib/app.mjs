@@ -56,6 +56,11 @@ import {
   parseSettingsNumber,
   MAX_SLOTS,
   FEEDBACK_BIT_MAX,
+  BANKS,
+  SLOTS_PER_BANK,
+  bankFor,
+  slotInBank,
+  wireValuesFor,
 } from "./editor.mjs";
 
 // The 3 canvas/grid-editable pages, canonical order (excludes "settings",
@@ -149,7 +154,8 @@ const el = {
   engaged: $("prop-engaged"),
   page: $("prop-page"),
   del: $("prop-delete"),
-  slotGrid: $("slot-grid"),
+  slotBanks: $("slot-banks"),
+  slotWire: $("prop-slot-wire"),
   feedbackbitGrid: $("feedbackbit-grid"),
   pagesList: $("pages-list"),
   statusItemsList: $("status-items-list"),
@@ -403,26 +409,52 @@ function selectOffender(err) {
 
 function refreshSlots() {
   const { slots } = buildSlotAssignments(state.cfg.commands, MAX_SLOTS);
-  el.slotGrid.innerHTML = "";
-  for (const s of slots) {
-    const chip = document.createElement("div");
-    chip.className = "slot-chip";
-    chip.textContent = String(s.slot);
-    chip.title = s.commands.map((c) => c.label || c.id).join(", ") || "(free)";
-    if (s.commands.length === 1) {
-      chip.classList.add("used");
-      chip.style.background = colorHex(s.commands[0].color);
-    } else if (s.commands.length > 1) {
-      chip.classList.add("used", "dupe");
-      chip.style.background = "var(--crit)";
+  el.slotBanks.innerHTML = "";
+  // One section per bank, because the bank is what the radio switches
+  // between -- a flat run of 45 chips hides the boundary the user pays for.
+  for (let bank = 1; bank <= BANKS; bank++) {
+    const inBank = slots.filter((s) => bankFor(s.slot) === bank);
+    const used = inBank.filter((s) => s.commands.length > 0).length;
+
+    const section = document.createElement("div");
+    section.className = "slot-bank";
+    const head = document.createElement("div");
+    head.className = "slot-bank-head";
+    const name = document.createElement("span");
+    name.textContent = `Bank ${bank}`;
+    const count = document.createElement("span");
+    count.className = "slot-bank-count";
+    count.textContent = `${used} of ${SLOTS_PER_BANK} used`;
+    head.append(name, count);
+    section.appendChild(head);
+
+    const grid = document.createElement("div");
+    grid.className = "slot-bank-grid";
+    for (const s of inBank) {
+      const chip = document.createElement("div");
+      chip.className = "slot-chip";
+      chip.textContent = String(s.slot);
+      const names = s.commands.map((c) => c.label || c.id).join(", ");
+      chip.title = names
+        ? `${names} — bank ${bank}, rung ${slotInBank(s.slot)}`
+        : `Free — bank ${bank}, rung ${slotInBank(s.slot)}`;
+      if (s.commands.length === 1) {
+        chip.classList.add("used");
+        chip.style.background = colorHex(s.commands[0].color);
+      } else if (s.commands.length > 1) {
+        chip.classList.add("used", "dupe");
+        chip.style.background = "var(--crit)";
+      }
+      if (s.commands.length >= 1) {
+        chip.addEventListener("click", () => {
+          state.page = s.commands[0].page;
+          selectCommand(s.commands[0].id);
+        });
+      }
+      grid.appendChild(chip);
     }
-    if (s.commands.length >= 1) {
-      chip.addEventListener("click", () => {
-        state.page = s.commands[0].page;
-        selectCommand(s.commands[0].id);
-      });
-    }
-    el.slotGrid.appendChild(chip);
+    section.appendChild(grid);
+    el.slotBanks.appendChild(section);
   }
 }
 
@@ -1104,6 +1136,16 @@ function syncPropertyPanel() {
 
   if (!isLabelKind) {
     el.slot.value = Number.isInteger(cmd.slot) ? cmd.slot : "";
+    // Say what this slot actually puts on the wire, so a value read off the
+    // robot's serial log can be traced back to a button without a lookup table.
+    if (Number.isInteger(cmd.slot) && cmd.slot >= 1 && cmd.slot <= MAX_SLOTS) {
+      const wire = wireValuesFor(cmd.slot);
+      el.slotWire.textContent =
+        `Bank ${bankFor(cmd.slot)}, rung ${slotInBank(cmd.slot)} — ` +
+        `sends ${wire.ladder} on the command channel, ${wire.alt} on the bank channel.`;
+    } else {
+      el.slotWire.textContent = "";
+    }
     refreshImagePanel(cmd);
   }
   if (isState) {
@@ -1545,6 +1587,7 @@ function wireSettingsForm() {
   // channel number before it ever reaches state.cfg.
   bindNumber($("set-ch-cmd"), () => state.cfg.channels.cmd, (v) => (state.cfg.channels.cmd = v), { integer: true });
   bindNumber($("set-ch-arg"), () => state.cfg.channels.arg, (v) => (state.cfg.channels.arg = v), { integer: true });
+  bindNumber($("set-ch-alt"), () => state.cfg.channels.alt, (v) => (state.cfg.channels.alt = v), { integer: true });
   bindText($("set-src-batt1"), () => state.cfg.sources.batt1 || "", (v) => (state.cfg.sources.batt1 = v));
   bindText($("set-src-batt2"), () => state.cfg.sources.batt2 || "", (v) => (state.cfg.sources.batt2 = v));
   bindText($("set-src-rssi"), () => state.cfg.sources.rssi || "", (v) => (state.cfg.sources.rssi = v));

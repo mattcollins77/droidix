@@ -40,7 +40,7 @@ a spare pair of RC channels.
   robot.
 - **A robot that listens.** Droidix sends commands; the receiving firmware is
   yours to write. [`docs/protocol.md`](docs/protocol.md) is the complete wire
-  specification — band tables, timing, telemetry — so you can implement it on
+  specification — value tables, timing, telemetry — so you can implement it on
   an ESP32, a Pico, or whatever is in your droid.
 
 - **Chrome or Edge**, to run the configurator — it uses the browser's file
@@ -89,7 +89,7 @@ Quit the FrSky Suite app first, for the reason above.
 
 ## Wiring it up on the radio
 
-Droidix doesn't transmit anything by itself. It publishes two **sources**, and
+Droidix doesn't transmit anything by itself. It publishes three **sources**, and
 you wire those to channels in the ordinary ETHOS mixer — the same way you'd
 wire a stick or a switch. That's the whole integration, and it's deliberate:
 if the script crashes or you close it, the mixer has nothing feeding it and the
@@ -99,28 +99,29 @@ Do this once per model.
 
 **1. Turn the sources on**
 
-**Model → Lua**, and enable both `DroidixCmd` and `DroidixArg`. Registered Lua
-sources are off by default on every model, so this step is easy to miss — if
-your mixes later show no source to pick, this is why.
+**Model → Lua**, and enable `DroidixCmd`, `DroidixArg` and `DroidixAlt`.
+Registered Lua sources are off by default on every model, so this step is easy
+to miss — if your mixes later show no source to pick, this is why.
 
-**2. Add two mixes**
+**2. Add three mixes**
 
 **Model → Mixer**, then create:
 
 | Mix | Source | Channel | Weight | Notes |
 |---|---|---|---|---|
-| Command | `DroidixCmd` | CH7 | 100% | which button was pressed |
+| Command | `DroidixCmd` | CH7 | 100% | which of 15 buttons is pressed |
 | Argument | `DroidixArg` | CH8 | 100% | slider value / command payload |
+| Bank | `DroidixAlt` | CH16 | 100% | which bank of 15 the command belongs to |
 
 Leave everything else alone: **no trim, no curve, no expo, no offset, no
-rate limiting.** Droidix places each command in a narrow value band, and
-anything that reshapes the channel moves those bands — the robot then decodes
-the wrong command or none at all. If you're not seeing commands land, a stray
-curve or trim on CH7 is the first thing to check.
+rate limiting, no slow.** Droidix sends each command as one exact value out of
+fifteen, and the closest two are only 50 steps apart — anything that reshapes
+or smooths the channel slides a value onto its neighbour, and the robot then
+runs the wrong command. If commands aren't landing, a stray curve or trim on
+CH7 is the first thing to check.
 
-Channel numbers are yours to change (Droidix's own settings page records which
-you used, purely as documentation). CH7/CH8 are simply channels most droid
-builds have spare.
+Channel numbers are yours to change under Console → Settings. CH7, CH8 and
+CH16 are simply channels most droid builds have spare.
 
 **3. Open the console**
 
@@ -134,9 +135,15 @@ a compact status tile instead and tells you so.
 **4. Check it before wiring a robot**
 
 Open the radio's channel monitor with Droidix on screen and press a button. CH7
-should jump to a value, hold briefly, and return to centre. Nothing pressed
-should read centre (0%). If CH7 sits off-centre at rest, something else is
-mixed onto that channel.
+should jump to a value, hold briefly, and drop back to the **bottom** of its
+range — that's "nothing pressed" in Droidix, not centre. Press a button from a
+different page group and CH16 moves too. If CH7 rests anywhere but the bottom,
+something else is mixed onto that channel.
+
+Droidix can also show you the raw numbers on the radio itself: turn on
+**Console → Settings → Debug overlay** and it prints the live CH7, CH16 and
+CH8 values in a corner of the screen, which is the quickest way to compare
+what the radio sends against what your robot logs.
 
 ---
 
@@ -179,13 +186,19 @@ sliders, more states, and utility commands.
 
 ## How it works
 
-Droidix encodes each command as a **value band** on one channel (CMD) with an
-argument on a second (ARG). Sixty-four command slots, each a distinct band with
-guard gaps either side, and a wide idle zone in the middle that means "nothing
-pressed".
+Droidix sends a button press as a **pair of values**: which of fifteen
+positions is pressed, on the command channel, and which bank of fifteen that
+position belongs to, on the bank channel. Three banks give 45 buttons, and you
+can place any of them on any page. A third channel carries the argument for
+sliders.
+
+Buttons fill bank 1 first, so a console with fifteen or fewer buttons never
+switches bank at all. When a press does cross banks, the radio names the new
+bank first, waits 50 ms for it to settle, and only then sends the command —
+so the robot never sees a command value while the bank is still changing.
 
 - **Momentary** buttons pulse for 150 ms.
-- **State** buttons hold their band while you hold the button; a quick tap
+- **State** buttons hold their value while you hold the button; a quick tap
   toggles instead, and the robot confirms by acknowledging over telemetry.
   (ETHOS stops reporting a touch once it becomes a long press and never sends
   the release, so a hold ends once the radio has heard nothing from your
@@ -202,55 +215,64 @@ pressed".
 
 Your receiver hands you channel values however your setup does it — SBUS from
 an FrSky receiver, CRSF, or an ESP32 reading the bus directly. Droidix cares
-only that you end up with CH7 and CH8 as percentages from −100 to +100.
+only that you end up with the raw 11-bit channel numbers, 172 to 1811.
 
-**The idea in one paragraph.** The middle of CH7 means "nothing pressed": any
-value within ±8% is idle. Outside that, the channel is divided into 64 narrow
-bands, 32 below centre and 32 above, each 2.8125% wide. Band centres start at
-±11.40625% and step outwards. Slot 1 is the first band below centre, slot 33
-the first above. Decoding is: reject the idle zone, work out which band you're
-in, and that's the command number.
+**The idea in one paragraph.** The command channel rests at 172 — the bottom
+of its range, *not* the centre — whenever nothing is pressed. A press puts it
+on one of fifteen fixed values, and the bank channel says which group of
+fifteen you're in: below 900 is bank 1, up to 1200 is bank 2, above that is
+bank 3. Button number is `(bank − 1) × 15 + position`. Decoding is a table
+lookup plus two comparisons, with no arithmetic to get wrong.
 
 ```c
-// Decode CH7 (cmd) and CH8 (arg) into a Droidix command.
-// Both inputs are percentages, -100.0 .. +100.0.
-#define IDLE_BAND      8.0f      // |cmd| below this = nothing pressed
-#define FIRST_BAND     11.40625f // centre of slot 1 / slot 33
-#define BAND_SPACING   2.8125f   // distance between adjacent band centres
-#define SLOTS_PER_SIDE 32
+// Decode CH7 (command) and CH16 (bank) into a Droidix button number.
+// Both inputs are raw channel values as the receiver delivers them.
+#define DRX_RELEASED      172   // nothing pressed
+#define DRX_RELEASED_TOL   40   // how far from 172 still counts as released
+#define DRX_RUNG_TOL       20   // under half the tightest gap between values
 
-// Returns 1..64, or 0 for "idle / not a valid command".
-int droidix_decode(float cmd_pct) {
-    float mag = fabsf(cmd_pct);
-    if (mag < IDLE_BAND) return 0;
+static const uint16_t DRX_LADDER[15] = {
+   288,  376,  478,  580,  682,  784,  834,  886,
+  1090, 1192, 1294, 1396, 1498, 1600, 1702
+};
 
-    // Which band is this magnitude nearest?
-    int index = (int)lroundf((mag - FIRST_BAND) / BAND_SPACING);
-    if (index < 0 || index >= SLOTS_PER_SIDE) return 0;
+// Returns 1..45, or 0 for "nothing pressed / not a valid value".
+int droidix_decode(uint16_t cmd, uint16_t bank_ch) {
+    if (abs((int)cmd - DRX_RELEASED) <= DRX_RELEASED_TOL) return 0;
 
-    // Reject anything sitting in a guard gap rather than on a band centre --
-    // a value mid-transition, or noise, should decode as nothing.
-    float expected = FIRST_BAND + index * BAND_SPACING;
-    if (fabsf(mag - expected) > BAND_SPACING * 0.4f) return 0;
+    // Nearest entry in the table. The gaps are deliberately uneven, so
+    // match against the values themselves rather than computing an index.
+    int pos = -1, best = DRX_RUNG_TOL + 1;
+    for (int i = 0; i < 15; i++) {
+        int d = abs((int)cmd - (int)DRX_LADDER[i]);
+        if (d < best) { best = d; pos = i; }
+    }
+    if (pos < 0) return 0;   // between two values: a transition, or noise
 
-    return (cmd_pct < 0) ? (index + 1) : (index + 1 + SLOTS_PER_SIDE);
+    int bank = (bank_ch > 1200) ? 2 : (bank_ch > 900) ? 1 : 0;
+    return bank * 15 + pos + 1;
 }
 ```
 
-**Then act on it.** Slots are stable identities: slot 7 is whatever button the
-config assigned to slot 7, and the configurator keeps them unique for you. A
-practical loop looks like:
+**Then act on it.** Button numbers are stable identities: button 7 is whatever
+the config assigned to slot 7, and the configurator keeps them unique for you
+and shows which bank each one lands in. A practical loop looks like:
 
 ```c
-static int last_slot = 0;
-int slot = droidix_decode(ch7_percent);
+static int last_button = 0;
+int button = droidix_decode(ch7_raw, ch16_raw);
 
-if (slot != last_slot) {
-    if (slot != 0) on_command_start(slot, ch8_percent);  // pressed
-    else           on_command_end(last_slot);            // released
-    last_slot = slot;
+if (button != last_button) {
+    if (button != 0) on_command_start(button, ch8_percent);  // pressed
+    else             on_command_end(last_button);            // released
+    last_button = button;
 }
 ```
+
+Debounce it before you act: require the same value on 5–10 consecutive frames
+(roughly 50–100 ms) before treating a press as real, and read the bank once,
+at the moment the press confirms. The radio never changes bank mid-press, so a
+bank reading that shifts during one is noise.
 
 - **Momentary** commands appear for about 150 ms and vanish — treat the
   *start* as the event and ignore the release.
@@ -258,7 +280,7 @@ if (slot != last_slot) {
   under ~400 ms is a tap (toggle that state), longer is a hold (stay on until
   it clears). Then set the matching bit in your acknowledgement mask so the
   console can light the button up.
-- **Proportional** commands hold their band while the slider moves; read CH8
+- **Proportional** commands hold their value while the slider moves; read CH8
   each frame for the value.
 
 **Telemetry back.** Send a 16-bit state-acknowledgement mask (bit *n* = the
@@ -266,13 +288,13 @@ state assigned feedback bit *n* is on) and a 16-bit error bitfield as S.Port
 sensors. The console shows acknowledged states as lit, unacknowledged ones as
 "asked for but not confirmed", and announces error bits as they rise.
 
-Sanity checks worth building in: ignore any slot your firmware doesn't know,
+Sanity checks worth building in: ignore any button your firmware doesn't know,
 treat every command as a *request* you're allowed to refuse, and never let a
 decoded command drive motion your own safety logic wouldn't allow.
 
-Full details — the exact band table for all 64 slots, timing tolerances, the
-acknowledgement handshake and worked receiver pseudocode — are in
-[`docs/protocol.md`](docs/protocol.md).
+Full details — both value tables, the bank-change timing, failsafe
+requirements, the acknowledgement handshake and the migration notes from
+earlier protocol versions — are in [`docs/protocol.md`](docs/protocol.md).
 
 ---
 
@@ -335,8 +357,8 @@ These are design rules, not preferences:
   touchscreen button, never routed through Lua.
 - **Script death is safe by construction.** Droidix publishes source values;
   the mixer drives the channels. No live script, no output.
-- **One command at a time.** The pipeline serialises presses so two bands can
-  never overlap on the wire.
+- **One command at a time.** The pipeline serialises presses so two commands
+  can never overlap on the wire.
 - **The robot decides what's allowed.** Treat every command as a request and
   validate it receiver-side.
 

@@ -527,11 +527,22 @@
   .field-row .field { flex: 1 1 0; }
   .checkbox-field { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-bottom: 8px; }
   #prop-empty { color: var(--text-dim); font-style: italic; }
-  #slot-grid {
+  .slot-bank { margin-bottom: 10px; }
+  .slot-bank-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    margin-bottom: 4px;
+  }
+  .slot-bank-head .slot-bank-count { letter-spacing: 0; text-transform: none; }
+  .slot-bank-grid {
     display: grid;
     grid-template-columns: repeat(8, 1fr);
     gap: 4px;
-    margin-bottom: 10px;
   }
   .slot-chip {
     background: var(--hull);
@@ -785,8 +796,9 @@
           </div>
           <div class="field-row" id="prop-slot-wrap">
             <div class="field">
-              <label for="prop-slot" id="prop-slot-label">Slot (1-64)</label>
-              <input id="prop-slot" type="number" min="1" max="64" step="1" />
+              <label for="prop-slot" id="prop-slot-label">Slot (1-45)</label>
+              <input id="prop-slot" type="number" min="1" max="45" step="1" />
+              <div id="prop-slot-wire" class="hint-text"></div>
             </div>
           </div>
           <!-- Protocol v2: feedbackBit (state kind only) -- optional int
@@ -817,7 +829,11 @@
       <div class="pane" id="pane-layout" hidden>
       <section class="panel" id="panel-slots">
         <h2>Slot manager</h2>
-        <div id="slot-grid"></div>
+        <p class="hint-text">Slots 1-15 are bank 1, 16-30 bank 2, 31-45 bank 3.
+          The radio sends 15 button values on the command channel and names the
+          bank on the bank channel. Staying inside one bank makes every press
+          instant; crossing banks costs an extra 50 ms while the bank settles.</p>
+        <div id="slot-banks"></div>
       </section>
 
       <details class="panel" id="panel-feedbackbits">
@@ -889,6 +905,7 @@
         <div class="field-row">
           <div class="field"><label for="set-ch-cmd">Ch: Cmd</label><input id="set-ch-cmd" type="number" min="1" /></div>
           <div class="field"><label for="set-ch-arg">Ch: Arg</label><input id="set-ch-arg" type="number" min="1" /></div>
+          <div class="field"><label for="set-ch-alt">Ch: Bank</label><input id="set-ch-alt" type="number" min="1" /></div>
         </div>
         <div class="field"><label for="set-src-batt1">Source: Battery 1</label><input id="set-src-batt1" type="text" /></div>
         <div class="field"><label for="set-src-batt2">Source: Battery 2</label><input id="set-src-batt2" type="text" /></div>
@@ -1126,6 +1143,36 @@ const lookOptions = {
     "thin",
     "thick"
   ]
+};
+
+const protocol = {
+  "ALT_SBUS": [
+    172,
+    1050,
+    1811
+  ],
+  "BANKS": 3,
+  "FEEDBACK_BIT_MAX": 15,
+  "LADDER_SBUS": [
+    288,
+    376,
+    478,
+    580,
+    682,
+    784,
+    834,
+    886,
+    1090,
+    1192,
+    1294,
+    1396,
+    1498,
+    1600,
+    1702
+  ],
+  "MAX_SLOTS": 45,
+  "RELEASED_SBUS": 172,
+  "SLOTS_PER_BANK": 15
 };
 
 const colorNames = [
@@ -1379,6 +1426,7 @@ const defaults = {
   },
   "buttonStyle": "chamfer",
   "channels": {
+    "alt": 16,
     "arg": 8,
     "cmd": 7
   },
@@ -1695,10 +1743,10 @@ const defaults = {
   },
   "stats": [],
   "statusItems": [],
-  "version": 5
+  "version": 6
 };
 
-return { palette, faces, gridConsts, lookOptions, colorNames, pageMeta, iconNames, defaults };
+return { palette, faces, gridConsts, lookOptions, protocol, colorNames, pageMeta, iconNames, defaults };
 })();
 
 NS.icons = (function () {
@@ -2764,7 +2812,7 @@ NS.model = (function () {
 //      validated, mirroring PG.pagesFor's own CANONICAL_ORDER exclusion).
 //
 // No window/document/browser APIs; loadable by both the page and node.
-const { colorNames, pageMeta, defaults } = NS.generated;
+const { colorNames, pageMeta, defaults, protocol } = NS.generated;
 const { autoPlace, validatePlacement } = NS.geometry;
 
 const COLOR_NAMES = new Set(colorNames);
@@ -2785,14 +2833,37 @@ const CANONICAL_PAGE_ORDER = pageMeta.filter((p) => p.key !== "settings").map((p
 // invalid-label-with-slot.lua), and this KIND export itself, imported
 // directly by editor.mjs's applyKindChange and app.mjs's property panel.
 const KIND = { MOMENTARY: "momentary", STATE: "state", PROPORTIONAL: "proportional", LABEL: "label" };
-// Geometry v2: 64 slots (32 per side) -- see commands.lua's own comment.
-// Exported (Task 3): editor.mjs's slot manager and images.mjs/app.mjs need
-// the SAME numbers this validator itself checks against -- one source of
-// truth rather than a second hand-typed 64/15 living in editor.mjs (which
-// is exactly the drift Task 1/2's own disclosed-scope notes flagged as
-// deferred to this task).
-const MAX_SLOTS = 64;
-const FEEDBACK_BIT_MAX = 15;
+// Protocol v3 (ladder + bank): 45 buttons, 15 per bank across 3 banks.
+// Every one of these numbers comes from commands.lua via the generated
+// snapshot -- editor.mjs's slot manager and images.mjs/app.mjs read them
+// from here, so there is one source of truth rather than a second
+// hand-typed copy drifting from the radio's.
+const SLOTS_PER_BANK = protocol.SLOTS_PER_BANK;
+const BANKS = protocol.BANKS;
+const MAX_SLOTS = protocol.MAX_SLOTS;
+const FEEDBACK_BIT_MAX = protocol.FEEDBACK_BIT_MAX;
+
+/**
+ * bankFor(slot) -> 1..BANKS
+ * slotInBank(slot) -> 1..SLOTS_PER_BANK (the rung on the ladder channel)
+ *
+ * The same split commands.lua's M.bankFor/M.slotInBank do: slots fill bank
+ * 1 first, so a console that stays under 15 buttons never switches banks
+ * and never pays the bank-settle delay.
+ */
+function bankFor(slot) {
+  return Math.floor((slot - 1) / SLOTS_PER_BANK) + 1;
+}
+function slotInBank(slot) {
+  return ((slot - 1) % SLOTS_PER_BANK) + 1;
+}
+/** The raw SBUS pair a slot transmits: {ladder, alt}. */
+function wireValuesFor(slot) {
+  return {
+    ladder: protocol.LADDER_SBUS[slotInBank(slot) - 1],
+    alt: protocol.ALT_SBUS[bankFor(slot) - 1],
+  };
+}
 
 function err(path, msg, cls) {
   return { path, msg, class: cls };
@@ -3032,11 +3103,62 @@ function migrate(cfg) {
   if (cfg.commands !== undefined) {
     cfg.commands = migrateLatchedCommands(cfg.commands);
     cfg.commands = migratePageKeys(cfg.commands);
+    cfg.commands = migrateSlotCeiling(cfg.commands);
   }
   if (cfg.pageTitles !== undefined) {
     cfg.pageTitles = migratePageTitles(cfg.pageTitles);
   }
+  if (cfg.channels !== undefined && cfg.channels !== null && typeof cfg.channels === "object"
+    && cfg.channels.alt === undefined) {
+    // Protocol v3 added the bank channel; a file written before it has no
+    // opinion, so it gets the same default a fresh config would.
+    cfg.channels.alt = defaults.channels.alt;
+  }
   return cfg;
+}
+
+/**
+ * migrateSlotCeiling(commands) -> commands
+ * Port of config.lua's own migrateSlotCeiling: protocol v3 lowered the
+ * ceiling from 64 slots to 45, so a file written against the old geometry
+ * can carry slots the radio no longer has. Each over-ceiling entry is
+ * folded onto the lowest free slot in range, preserving array order; only
+ * an entry that cannot be placed at all (every slot claimed) is dropped.
+ * Slot numbers ARE the button numbers the robot decodes, so this is a real
+ * remap -- but the alternative, silently invalidating the whole config, is
+ * worse. Non-arrays and already-valid lists pass through by reference,
+ * matching the Lua function's own contract.
+ */
+function migrateSlotCeiling(commands) {
+  if (!Array.isArray(commands)) return commands;
+  const claimed = new Set();
+  for (const c of commands) {
+    if (c && typeof c === "object" && Number.isInteger(c.slot) && c.slot >= 1 && c.slot <= MAX_SLOTS) {
+      claimed.add(c.slot);
+    }
+  }
+  const firstFree = () => {
+    for (let slot = 1; slot <= MAX_SLOTS; slot++) {
+      if (!claimed.has(slot)) return slot;
+    }
+    return null;
+  };
+  let dropped = false;
+  for (const c of commands) {
+    if (c && typeof c === "object" && typeof c.slot === "number" && c.slot > MAX_SLOTS) {
+      const slot = firstFree();
+      if (slot !== null) {
+        c.slot = slot;
+        claimed.add(slot);
+      } else {
+        dropped = true;
+      }
+    }
+  }
+  if (!dropped) return commands;
+  return commands.filter(
+    (c) => !(c && typeof c === "object" && typeof c.slot === "number" && c.slot > MAX_SLOTS)
+  );
 }
 
 function tableKeyCount(v) {
@@ -3252,7 +3374,7 @@ function validateStatusItem(item) {
   return { ok: true };
 }
 
-return { migrateLatchedCommands, migratePageKeys, migratePageTitles, migrate, validate, newDefault, validateStatusItem, KIND, MAX_SLOTS, FEEDBACK_BIT_MAX };
+return { bankFor, slotInBank, wireValuesFor, migrateLatchedCommands, migratePageKeys, migratePageTitles, migrate, validate, newDefault, validateStatusItem, KIND, SLOTS_PER_BANK, BANKS, MAX_SLOTS, FEEDBACK_BIT_MAX };
 })();
 
 NS.editor = (function () {
@@ -3272,7 +3394,7 @@ NS.editor = (function () {
 // out, inputs never mutated), same convention as geometry.mjs/model.mjs --
 // loadable by both the page and node, and node-tested (test_editor.mjs).
 const { COLS, ROWS, cellSize, validatePlacement } = NS.geometry;
-const { MAX_SLOTS: MODEL_MAX_SLOTS, FEEDBACK_BIT_MAX: MODEL_FEEDBACK_BIT_MAX } = NS.model;
+const { MAX_SLOTS: MODEL_MAX_SLOTS, FEEDBACK_BIT_MAX: MODEL_FEEDBACK_BIT_MAX, BANKS: MODEL_BANKS, SLOTS_PER_BANK: MODEL_SLOTS_PER_BANK, bankFor: modelBankFor, slotInBank: modelSlotInBank, wireValuesFor: modelWireValuesFor } = NS.model;
 
 // Protocol v2 (Task 3): re-exported from model.mjs, the single source of
 // truth for these two numbers (model.mjs's validate() is what actually
@@ -3280,6 +3402,14 @@ const { MAX_SLOTS: MODEL_MAX_SLOTS, FEEDBACK_BIT_MAX: MODEL_FEEDBACK_BIT_MAX } =
 // literal here, which is exactly the drift Task 1/2's own disclosed-scope
 // notes flagged as deferred to this task (geometry v2 bumped it to 64).
 const MAX_SLOTS = MODEL_MAX_SLOTS;
+// Protocol v3 bank split, re-exported here so app.mjs keeps taking its
+// slot vocabulary from one import rather than reaching past editor.mjs
+// into model.mjs for half of it.
+const BANKS = MODEL_BANKS;
+const SLOTS_PER_BANK = MODEL_SLOTS_PER_BANK;
+const bankFor = modelBankFor;
+const slotInBank = modelSlotInBank;
+const wireValuesFor = modelWireValuesFor;
 const FEEDBACK_BIT_MAX = MODEL_FEEDBACK_BIT_MAX;
 
 // The 8 resize handles a selected button exposes, compass-point names
@@ -3733,7 +3863,7 @@ function parseSettingsNumber(raw, opts = {}) {
   return opts.integer ? Math.round(v) : v;
 }
 
-return { cellAt, hitTest, dragMoveAt, resizePlacement, withPlacement, isValidPlacement, firstFreeSlot, nextCommandId, addButtonPlacement, createButton, deleteCommand, applyKindChange, firstFreeFeedbackBit, buildFeedbackBitAssignments, buildSlotAssignments, selectionReducer, exportGateState, effectivePageTitle, parseSettingsNumber, MAX_SLOTS, FEEDBACK_BIT_MAX, HANDLES };
+return { cellAt, hitTest, dragMoveAt, resizePlacement, withPlacement, isValidPlacement, firstFreeSlot, nextCommandId, addButtonPlacement, createButton, deleteCommand, applyKindChange, firstFreeFeedbackBit, buildFeedbackBitAssignments, buildSlotAssignments, selectionReducer, exportGateState, effectivePageTitle, parseSettingsNumber, MAX_SLOTS, BANKS, SLOTS_PER_BANK, bankFor, slotInBank, wireValuesFor, FEEDBACK_BIT_MAX, HANDLES };
 })();
 
 NS.render = (function () {
@@ -6971,7 +7101,7 @@ const imagesLib = NS.images;
 const session = NS.session;
 const idb = NS.idb;
 const deployplan = NS.deployplan;
-const { hitTest, cellAt, dragMoveAt, resizePlacement, withPlacement, isValidPlacement, createButton, deleteCommand, applyKindChange, buildSlotAssignments, buildFeedbackBitAssignments, addButtonPlacement, HANDLES, exportGateState, effectivePageTitle, parseSettingsNumber, MAX_SLOTS, FEEDBACK_BIT_MAX } = NS.editor;
+const { hitTest, cellAt, dragMoveAt, resizePlacement, withPlacement, isValidPlacement, createButton, deleteCommand, applyKindChange, buildSlotAssignments, buildFeedbackBitAssignments, addButtonPlacement, HANDLES, exportGateState, effectivePageTitle, parseSettingsNumber, MAX_SLOTS, FEEDBACK_BIT_MAX, BANKS, SLOTS_PER_BANK, bankFor, slotInBank, wireValuesFor } = NS.editor;
 
 // The 3 canvas/grid-editable pages, canonical order (excludes "settings",
 // which is never a canvas page -- see model.mjs's own CANONICAL_PAGE_ORDER
@@ -7064,7 +7194,8 @@ const el = {
   engaged: $("prop-engaged"),
   page: $("prop-page"),
   del: $("prop-delete"),
-  slotGrid: $("slot-grid"),
+  slotBanks: $("slot-banks"),
+  slotWire: $("prop-slot-wire"),
   feedbackbitGrid: $("feedbackbit-grid"),
   pagesList: $("pages-list"),
   statusItemsList: $("status-items-list"),
@@ -7318,26 +7449,52 @@ function selectOffender(err) {
 
 function refreshSlots() {
   const { slots } = buildSlotAssignments(state.cfg.commands, MAX_SLOTS);
-  el.slotGrid.innerHTML = "";
-  for (const s of slots) {
-    const chip = document.createElement("div");
-    chip.className = "slot-chip";
-    chip.textContent = String(s.slot);
-    chip.title = s.commands.map((c) => c.label || c.id).join(", ") || "(free)";
-    if (s.commands.length === 1) {
-      chip.classList.add("used");
-      chip.style.background = colorHex(s.commands[0].color);
-    } else if (s.commands.length > 1) {
-      chip.classList.add("used", "dupe");
-      chip.style.background = "var(--crit)";
+  el.slotBanks.innerHTML = "";
+  // One section per bank, because the bank is what the radio switches
+  // between -- a flat run of 45 chips hides the boundary the user pays for.
+  for (let bank = 1; bank <= BANKS; bank++) {
+    const inBank = slots.filter((s) => bankFor(s.slot) === bank);
+    const used = inBank.filter((s) => s.commands.length > 0).length;
+
+    const section = document.createElement("div");
+    section.className = "slot-bank";
+    const head = document.createElement("div");
+    head.className = "slot-bank-head";
+    const name = document.createElement("span");
+    name.textContent = `Bank ${bank}`;
+    const count = document.createElement("span");
+    count.className = "slot-bank-count";
+    count.textContent = `${used} of ${SLOTS_PER_BANK} used`;
+    head.append(name, count);
+    section.appendChild(head);
+
+    const grid = document.createElement("div");
+    grid.className = "slot-bank-grid";
+    for (const s of inBank) {
+      const chip = document.createElement("div");
+      chip.className = "slot-chip";
+      chip.textContent = String(s.slot);
+      const names = s.commands.map((c) => c.label || c.id).join(", ");
+      chip.title = names
+        ? `${names} — bank ${bank}, rung ${slotInBank(s.slot)}`
+        : `Free — bank ${bank}, rung ${slotInBank(s.slot)}`;
+      if (s.commands.length === 1) {
+        chip.classList.add("used");
+        chip.style.background = colorHex(s.commands[0].color);
+      } else if (s.commands.length > 1) {
+        chip.classList.add("used", "dupe");
+        chip.style.background = "var(--crit)";
+      }
+      if (s.commands.length >= 1) {
+        chip.addEventListener("click", () => {
+          state.page = s.commands[0].page;
+          selectCommand(s.commands[0].id);
+        });
+      }
+      grid.appendChild(chip);
     }
-    if (s.commands.length >= 1) {
-      chip.addEventListener("click", () => {
-        state.page = s.commands[0].page;
-        selectCommand(s.commands[0].id);
-      });
-    }
-    el.slotGrid.appendChild(chip);
+    section.appendChild(grid);
+    el.slotBanks.appendChild(section);
   }
 }
 
@@ -8019,6 +8176,16 @@ function syncPropertyPanel() {
 
   if (!isLabelKind) {
     el.slot.value = Number.isInteger(cmd.slot) ? cmd.slot : "";
+    // Say what this slot actually puts on the wire, so a value read off the
+    // robot's serial log can be traced back to a button without a lookup table.
+    if (Number.isInteger(cmd.slot) && cmd.slot >= 1 && cmd.slot <= MAX_SLOTS) {
+      const wire = wireValuesFor(cmd.slot);
+      el.slotWire.textContent =
+        `Bank ${bankFor(cmd.slot)}, rung ${slotInBank(cmd.slot)} — ` +
+        `sends ${wire.ladder} on the command channel, ${wire.alt} on the bank channel.`;
+    } else {
+      el.slotWire.textContent = "";
+    }
     refreshImagePanel(cmd);
   }
   if (isState) {
@@ -8460,6 +8627,7 @@ function wireSettingsForm() {
   // channel number before it ever reaches state.cfg.
   bindNumber($("set-ch-cmd"), () => state.cfg.channels.cmd, (v) => (state.cfg.channels.cmd = v), { integer: true });
   bindNumber($("set-ch-arg"), () => state.cfg.channels.arg, (v) => (state.cfg.channels.arg = v), { integer: true });
+  bindNumber($("set-ch-alt"), () => state.cfg.channels.alt, (v) => (state.cfg.channels.alt = v), { integer: true });
   bindText($("set-src-batt1"), () => state.cfg.sources.batt1 || "", (v) => (state.cfg.sources.batt1 = v));
   bindText($("set-src-batt2"), () => state.cfg.sources.batt2 || "", (v) => (state.cfg.sources.batt2 = v));
   bindText($("set-src-rssi"), () => state.cfg.sources.rssi || "", (v) => (state.cfg.sources.rssi = v));

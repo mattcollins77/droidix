@@ -17,6 +17,11 @@ import {
   isValidPlacement,
   firstFreeSlot,
   firstFreeFeedbackBit,
+  BANKS,
+  SLOTS_PER_BANK,
+  bankFor,
+  slotInBank,
+  wireValuesFor,
   nextCommandId,
   addButtonPlacement,
   createButton,
@@ -36,7 +41,21 @@ const t = createHarness();
 const area = { x: 0, y: 0, w: 1000, h: 600 };
 const gap = 0;
 
-t.eq(MAX_SLOTS, 64, "sanity: editor.mjs's MAX_SLOTS is sourced from model.mjs's geometry-v2 constant");
+t.eq(MAX_SLOTS, 45, "sanity: editor.mjs's MAX_SLOTS is the protocol v3 ceiling (3 banks of 15)");
+t.eq(BANKS * SLOTS_PER_BANK, MAX_SLOTS, "the bank split accounts for every slot, with none left over");
+t.eq(bankFor(1), 1, "slot 1 is the first rung of bank 1");
+t.eq(bankFor(SLOTS_PER_BANK), 1, "the last slot of bank 1 is still bank 1");
+t.eq(bankFor(SLOTS_PER_BANK + 1), 2, "the next slot after it opens bank 2");
+t.eq(slotInBank(SLOTS_PER_BANK + 1), 1, "...and lands on rung 1 of that bank");
+t.eq(bankFor(MAX_SLOTS), BANKS, "the last slot sits in the last bank");
+t.eq(slotInBank(MAX_SLOTS), SLOTS_PER_BANK, "...on its last rung");
+{
+  // The wire values are the radio's, not a second table typed here: a
+  // mismatch means the browser would show a number the robot never sees.
+  const w = wireValuesFor(SLOTS_PER_BANK + 1);
+  t.eq(w.alt, 1050, "bank 2 is named by the middle value on the bank channel");
+  t.eq(w.ladder, wireValuesFor(1).ladder, "the same rung in a different bank reuses the same ladder value");
+}
 t.eq(FEEDBACK_BIT_MAX, 15, "sanity: editor.mjs's FEEDBACK_BIT_MAX is sourced from model.mjs's constant");
 
 // ---- cellAt -------------------------------------------------------------
@@ -149,7 +168,7 @@ t.eq(cellAt(area, gap, 5000, 5000), 60, "off-canvas huge point clamps to the las
   t.eq(firstFreeSlot([{ kind: "label" }, { slot: 1 }]), 2, "non-slotted (label) entries are ignored");
   const full = [];
   for (let s = 1; s <= MAX_SLOTS; s++) full.push({ slot: s });
-  t.eq(firstFreeSlot(full), null, "every slot 1..64 taken: no free slot (geometry v2)");
+  t.eq(firstFreeSlot(full), null, "every slot 1..45 taken: no free slot");
 }
 
 // ---- firstFreeFeedbackBit ------------------------------------------------
@@ -267,7 +286,7 @@ t.eq(cellAt(area, gap, 5000, 5000), 60, "off-canvas huge point clamps to the las
   t.eq(toState.kind, "state", "kind switches to state");
 }
 
-// ---- buildSlotAssignments (protocol v2: 64 slots, no modeA/modeB) --------
+// ---- buildSlotAssignments (protocol v3: 45 slots across 3 banks) --------
 {
   const commands = [
     { id: "a", slot: 1 },
@@ -284,7 +303,7 @@ t.eq(cellAt(area, gap, 5000, 5000), 60, "off-canvas huge point clamps to the las
 }
 {
   const { slots } = buildSlotAssignments([]);
-  t.eq(slots.length, MAX_SLOTS, "buildSlotAssignments defaults to MAX_SLOTS (64) entries");
+  t.eq(slots.length, MAX_SLOTS, "buildSlotAssignments defaults to MAX_SLOTS (45) entries");
 }
 
 // ---- buildFeedbackBitAssignments ------------------------------------------

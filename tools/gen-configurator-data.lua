@@ -119,6 +119,21 @@ local lookOptions = {
   OUTLINE_BGS = Theme.OUTLINE_BGS,
 }
 
+-- The wire protocol the configurator has to agree with: how many buttons
+-- fit, how they divide into banks, and the exact SBUS values the radio
+-- sends. model.mjs derives its own MAX_SLOTS from this rather than
+-- hand-typing a second copy, and the Button pane reads the ladder/bank
+-- numbers straight out of it to show what a slot will transmit.
+local protocol = {
+  SLOTS_PER_BANK = Commands.SLOTS_PER_BANK,
+  BANKS = Commands.BANKS,
+  MAX_SLOTS = Commands.MAX_SLOTS,
+  FEEDBACK_BIT_MAX = Commands.FEEDBACK_BIT_MAX,
+  LADDER_SBUS = Commands.LADDER_SBUS,
+  RELEASED_SBUS = Commands.RELEASED_SBUS,
+  ALT_SBUS = Commands.ALT_SBUS,
+}
+
 -- The full default cfg a fresh model actually gets: Config.defaults()'s own
 -- `commands = {}` means "seed from Pages.defaultCommands() on first
 -- create()" (main.lua's resolveCommands, config.lua's own header comment) --
@@ -308,6 +323,8 @@ local genLines = {
   "",
   "export const gridConsts = " .. toJs(gridConsts, "") .. ";",
   "export const lookOptions = " .. toJs(lookOptions, "") .. ";",
+  "",
+  "export const protocol = " .. toJs(protocol, "") .. ";",
   "",
   "export const colorNames = " .. toJs(colorNames, "") .. ";",
   "",

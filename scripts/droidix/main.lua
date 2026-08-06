@@ -62,7 +62,10 @@ local App      = dofile(BASE .. "app.lua")
 -- zeroed -- CH9/CH10 are freed (commands.lua's own geometry-v2 comment); the
 -- DroidixModeA/DroidixModeB sources are no longer registered at all (init(),
 -- bottom of this file). Two published fields now, cmd/arg only.
-local out = { cmd = 0, arg = 0 }
+-- Protocol v3 (2026-08-06): `cmd` is the LADDER channel and idles at
+-- RELEASED (bottom of the range), not centre; `alt` is the bank channel,
+-- parked at bank 1 until a press moves it.
+local out = { cmd = commands.RELEASED_PERCENT, arg = 0, alt = commands.percentFor(commands.ALT_SBUS[1]) }
 
 -- Verified against the bundled ETHOS 1.6.6 LuaDoc/firmware AND the vendored
 -- 26.1.0-RC6 LuaDoc (docs/luadoc-26.1.0-rc6/): there is still no monotonic
@@ -596,6 +599,13 @@ local function buildSettingsForm(state)
       state.cfg.channels.arg = v
       markCfgDirty(state)
     end)
+  line = form.addLine("Bank channel")
+  form.addNumberField(line, nil, 1, 24,
+    function() return state.cfg.channels.alt end,
+    function(v)
+      state.cfg.channels.alt = v
+      markCfgDirty(state)
+    end)
   line = form.addLine("Battery low (V)")
   form.addNumberField(line, nil, 60, 260,   -- tenths of a volt: 6.0-26.0
     function() return math.floor(state.cfg.batt.low * 10) end,
@@ -902,6 +912,9 @@ local function create()
     now = nowMs,
     setCmd = function(p) out.cmd = p end,
     setArg = function(p) out.arg = p end,
+    setAlt = function(p) out.alt = p end,
+    idleCmd = commands.RELEASED_PERCENT,
+    alt0 = commands.percentFor(commands.ALT_SBUS[1]),  -- matches out.alt's own boot value
   }
 
   -- Config: keyed by model path (guarded — model API verified at runtime)
@@ -2200,8 +2213,8 @@ local function paint(state)
     lcd.font(FONT_S)
     -- Protocol v2 (Task 2): out.modeA/out.modeB are gone (CH9/CH10 freed --
     -- see this file's header comment) -- CMD/ARG only now.
-    local dbgText = string.format("CMD %.1f%% (%d)  ARG %.1f%%",
-      out.cmd, commands.sbusValue(out.cmd), out.arg)
+    local dbgText = string.format("LAD %d  ALT %d  ARG %.0f%%",
+      commands.sbusValue(out.cmd), commands.sbusValue(out.alt), out.arg)
     -- Protocol v2 (Task 2, spec §3/§4): active error labels also surface in
     -- the debug overlay (brief), same precomputed state.errorBitLabels
     -- lookup the "robotError" announce and the settings-overlay rows both
@@ -2252,6 +2265,14 @@ local function bandFor(state, cmd)
   return commands.bandPercent(cmd.slot)
 end
 
+-- Protocol v3: which bank this command's button lives in, as the ALT
+-- channel value. Derived from the slot alone (1-15 -> bank 1, 16-30 -> 2,
+-- 31-45 -> 3), so placing a button on any page/screen never changes what
+-- the robot decodes -- exactly the point of banking the ladder.
+local function altFor(state, cmd)
+  return commands.altPercent(cmd.slot)
+end
+
 -- Protocol v2 (Task 2): handles MOMENTARY (fixed pulse) and PROPORTIONAL
 -- (pulse carrying the slider's current ARG value) presses -- both fire
 -- immediately and completely on a single TOUCH_START, unaffected by however
@@ -2261,9 +2282,9 @@ end
 -- TOUCH_START/TOUCH_END), not a pipeline `press()` pulse.
 local function pressCommand(state, cmd)
   if cmd.kind == commands.KIND.MOMENTARY then
-    state.pipe:press(bandFor(state, cmd))
+    state.pipe:press(bandFor(state, cmd), 0, altFor(state, cmd))
   elseif cmd.kind == commands.KIND.PROPORTIONAL then
-    state.pipe:press(bandFor(state, cmd), state["slider_" .. cmd.id] or 0)
+    state.pipe:press(bandFor(state, cmd), state["slider_" .. cmd.id] or 0, altFor(state, cmd))
   end
   pcall(system.playHaptic, ". ")
 end
@@ -2281,7 +2302,7 @@ end
 -- stays nil, so the eventual TOUCH_END's endStateHold is a harmless no-op
 -- for this press.
 local function startStateHold(state, cmd)
-  local accepted = state.pipe:holdStart(bandFor(state, cmd))
+  local accepted = state.pipe:holdStart(bandFor(state, cmd), altFor(state, cmd))
   if accepted then
     state.stateHoldId = cmd.id
     state.stateHoldStartMs = nowMs()
@@ -2557,7 +2578,11 @@ local function registerOutputSource(name, key, field)
     -- against docs/luadoc-26.1.0-rc6/namespacesystem.html's registerSource
     -- params: "done (function, optional): handler called on source stop".
     done = function(source)
-      out[field] = 0
+      -- Protocol v3: the LADDER's safe value is RELEASED, not 0 -- centre
+      -- sits between rungs 8 and 9 and means nothing to the robot, but
+      -- RELEASED says "nothing pressed" explicitly.
+      out[field] = (field == "cmd") and commands.RELEASED_PERCENT or out[field]
+      if field == "arg" then out[field] = 0 end
     end,
   })
 end
@@ -2584,6 +2609,7 @@ local function init()
   -- Task 4's job.
   registerOutputSource("DroidixCmd",   "drxcmd", "cmd")
   registerOutputSource("DroidixArg",   "drxarg", "arg")
+  registerOutputSource("DroidixAlt",   "drxalt", "alt")
 
   -- Task 5: model-screen widget container. Shares create/wakeup/paint/event
   -- with the system tool VERBATIM -- module-level `out` is intentionally

@@ -108,7 +108,7 @@ edit is invalid" below.
 | `id` | all | unique string identifier |
 | `label` | all | button/slider/label text (also becomes the uppercased eyebrow label on sliders, and the marker text on a `label`-kind entry) |
 | `kind` | all | `"momentary"`, `"state"`, `"proportional"`, or `"label"` — see "Command kinds" below |
-| `slot` | momentary, state, proportional | band slot, **1–64, unique across the whole file** — this is what actually gets encoded onto the CMD channel (see `docs/protocol.md`); a `label` entry does NOT carry a slot (rejected if present — it has no wire representation at all) |
+| `slot` | momentary, state, proportional | button number, **1–45, unique across the whole file** — this is what gets encoded onto the wire: slots 1–15 are bank 1, 16–30 bank 2, 31–45 bank 3, each sending one of fifteen values on the command channel plus its bank on the bank channel (see `docs/protocol.md`); a `label` entry does NOT carry a slot (rejected if present — it has no wire representation at all) |
 | `feedbackBit` | optional, state only | int **0–15, unique across the whole file** — which bit of the S.Port state-ack mask reports this button's current on/off; omit for a purely optimistic (never ack-confirmed) state button — see "State buttons (press-duration, ack-confirmed)" below |
 | `page` | all | which page it appears on: `"page1"`, `"page2"`, or `"page3"` (`"settings"` is reserved — Settings is opened from the gear icon, not a page a command can target) |
 | `at` | all (auto-placed if omitted) | top-left grid cell, 1–60, within the entry's own page — see "The layout grid" above |
@@ -322,7 +322,7 @@ that each index is unique.
 ### If your edit is invalid
 
 If `cfg.commands` fails to load — a duplicate `id`, a duplicate/out-of-range
-`slot` (valid range is now **1–64**), a duplicate/out-of-range `feedbackBit`
+`slot` (valid range is now **1–45**), a duplicate/out-of-range `feedbackBit`
 (valid range **0–15**, state-kind only — present on a momentary/proportional/
 label entry, also rejected), an unknown `page`, an invalid `color` (anything
 other than `orange`/`green`/`blue`/`red`/`steel`), an invalid grid placement
@@ -529,10 +529,12 @@ an overlay (see "Navigation" above) and configure Droidix, all of it saved
 to the tool's own config file on the radio. The form's first row is a
 full-width **Close** button:
 
-- **CMD / ARG channel** — which mixer channel each source publishes to
-  (matches the two mixes created in step 3 above). Protocol v2 dropped the
-  old Mode A/Mode B channel-number fields entirely — there's nothing left
-  to configure for CH9/CH10, since nothing publishes to them any more.
+- **CMD / ARG / Bank channel** — which mixer channel each source publishes
+  to (matches the three mixes created in step 3 above). The bank channel
+  (CH16 by default) carries which group of fifteen buttons the command
+  channel's value refers to. Protocol v2 dropped the old Mode A/Mode B
+  channel-number fields entirely — there's nothing left to configure for
+  CH9/CH10, since nothing publishes to them any more.
 - **Battery low / critical (V)** — thresholds driving the battery-state
   hysteresis on the status strip.
 - **Debug overlay** / **Announce page changes** — on/off toggles.

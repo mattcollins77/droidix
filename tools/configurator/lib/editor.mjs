@@ -13,7 +13,15 @@
 // out, inputs never mutated), same convention as geometry.mjs/model.mjs --
 // loadable by both the page and node, and node-tested (test_editor.mjs).
 import { COLS, ROWS, cellSize, validatePlacement } from "./geometry.mjs";
-import { MAX_SLOTS as MODEL_MAX_SLOTS, FEEDBACK_BIT_MAX as MODEL_FEEDBACK_BIT_MAX } from "./model.mjs";
+import {
+  MAX_SLOTS as MODEL_MAX_SLOTS,
+  FEEDBACK_BIT_MAX as MODEL_FEEDBACK_BIT_MAX,
+  BANKS as MODEL_BANKS,
+  SLOTS_PER_BANK as MODEL_SLOTS_PER_BANK,
+  bankFor as modelBankFor,
+  slotInBank as modelSlotInBank,
+  wireValuesFor as modelWireValuesFor,
+} from "./model.mjs";
 
 // Protocol v2 (Task 3): re-exported from model.mjs, the single source of
 // truth for these two numbers (model.mjs's validate() is what actually
@@ -21,6 +29,14 @@ import { MAX_SLOTS as MODEL_MAX_SLOTS, FEEDBACK_BIT_MAX as MODEL_FEEDBACK_BIT_MA
 // literal here, which is exactly the drift Task 1/2's own disclosed-scope
 // notes flagged as deferred to this task (geometry v2 bumped it to 64).
 export const MAX_SLOTS = MODEL_MAX_SLOTS;
+// Protocol v3 bank split, re-exported here so app.mjs keeps taking its
+// slot vocabulary from one import rather than reaching past editor.mjs
+// into model.mjs for half of it.
+export const BANKS = MODEL_BANKS;
+export const SLOTS_PER_BANK = MODEL_SLOTS_PER_BANK;
+export const bankFor = modelBankFor;
+export const slotInBank = modelSlotInBank;
+export const wireValuesFor = modelWireValuesFor;
 export const FEEDBACK_BIT_MAX = MODEL_FEEDBACK_BIT_MAX;
 
 // The 8 resize handles a selected button exposes, compass-point names

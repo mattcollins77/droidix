@@ -4,57 +4,76 @@ package.path = "scripts/droidix/?.lua;tests/?.lua;" .. package.path
 local t = require "helper"
 local C = require "commands"
 
--- Band geometry v2 (2026-08-04-droidix-protocol-v2): 64 slots, 32 per side.
--- FIRST_BAND_PERCENT = 11.40625 (10 + BAND_SPACING_PERCENT/2), BAND_SPACING_PERCENT
--- = 2.8125 (90/32). Corner slots (1, 32, 33, 64) plus a couple of interior
--- spot-checks -- equal-or-stronger replacement for the old 32-slot-era table.
-t.near(C.bandPercent(1), -11.40625, 0.001, "slot 1 = first negative band")
-t.near(C.bandPercent(32), -98.59375, 0.001, "slot 32 = outermost negative")
-t.near(C.bandPercent(33), 11.40625, 0.001, "slot 33 = first positive band")
-t.near(C.bandPercent(64), 98.59375, 0.001, "slot 64 = outermost positive")
-t.near(C.bandPercent(16), -(11.40625 + 15 * 2.8125), 0.001, "slot 16 = interior negative spot-check")
-t.near(C.bandPercent(48), 11.40625 + 15 * 2.8125, 0.001, "slot 48 = interior positive spot-check")
-t.ok(not pcall(C.bandPercent, 0), "slot 0 rejected")
-t.ok(not pcall(C.bandPercent, 65), "slot 65 rejected")
+-- Protocol v3 (2026-08-06): ladder + bank. These values are the ROBOT's
+-- decode table quoted exactly -- 15 ladder rungs, a RELEASED value, and
+-- three bank values on a second channel. If an assertion here fails, the
+-- radio and the robot have stopped agreeing about what a button means, so
+-- every one is written against the raw SBUS words rather than percentages.
+local LADDER = { 288, 376, 478, 580, 682, 784, 834, 886,
+                 1090, 1192, 1294, 1396, 1498, 1600, 1702 }
+local ALT = { 172, 1050, 1811 }
 
-t.eq(C.SLOTS_PER_SIDE, 32, "SLOTS_PER_SIDE is 32")
-t.eq(C.MAX_SLOTS, 64, "MAX_SLOTS is 64")
-t.near(C.FIRST_BAND_PERCENT, 11.40625, 0.00001, "FIRST_BAND_PERCENT exact")
-t.near(C.BAND_SPACING_PERCENT, 2.8125, 0.00001, "BAND_SPACING_PERCENT exact")
+t.eq(C.MAX_SLOTS, 45, "45 buttons: 3 banks of 15")
+t.eq(C.SLOTS_PER_BANK, 15, "15 rungs per bank")
+t.eq(C.BANKS, 3, "3 banks")
+t.eq(#C.LADDER_SBUS, #LADDER, "the ladder has 15 rungs")
+for i = 1, #LADDER do
+  t.eq(C.LADDER_SBUS[i], LADDER[i], "ladder rung " .. i .. " matches the robot's table exactly")
+end
+t.eq(#C.ALT_SBUS, #ALT, "three bank values")
+for i = 1, #ALT do
+  t.eq(C.ALT_SBUS[i], ALT[i], "bank " .. i .. " value matches the robot's table exactly")
+end
+t.eq(C.RELEASED_SBUS, 172, "RELEASED is 172 -- the bottom of the range, not the centre")
 
--- All 64 bands are unique, ordered, clear the idle band, and stay in ±100%.
-local seen = {}
-local lastNeg, lastPos = nil, nil
-for slot = 1, 64 do
-  local p = C.bandPercent(slot)
-  t.ok(math.abs(p) >= C.IDLE_BAND_HALF_PERCENT + 2, "band outside idle guard: " .. slot)
-  t.ok(math.abs(p) <= 100, "band within ±100%: " .. slot)
-  local key = string.format("%.5f", p)
-  t.ok(not seen[key], "band unique across all 64 slots: slot " .. slot)
-  seen[key] = true
-  if slot <= 32 then
-    -- Negative side: strictly decreasing (more negative) as slot increases.
-    if lastNeg then t.ok(p < lastNeg, "negative side strictly ordered: slot " .. slot) end
-    lastNeg = p
-  else
-    -- Positive side: strictly increasing as slot increases.
-    if lastPos then t.ok(p > lastPos, "positive side strictly ordered: slot " .. slot) end
-    lastPos = p
-  end
+-- Every button 1..45 encodes to the rung and bank the robot expects, and
+-- the percentages the radio publishes land back on those exact words.
+for button = 1, C.MAX_SLOTS do
+  local bank = (button - 1) // 15 + 1
+  local rung = (button - 1) % 15 + 1
+  t.eq(C.bankFor(button), bank, "button " .. button .. " is in bank " .. bank)
+  t.eq(C.slotInBank(button), rung, "button " .. button .. " is rung " .. rung)
+  t.eq(C.sbusValue(C.ladderPercent(button)), LADDER[rung],
+    "button " .. button .. " publishes ladder SBUS " .. LADDER[rung])
+  t.eq(C.sbusValue(C.altPercent(button)), ALT[bank],
+    "button " .. button .. " publishes bank SBUS " .. ALT[bank])
 end
-for slot = 1, 31 do
-  local gap = math.abs(C.bandPercent(slot + 1) - C.bandPercent(slot))
-  t.near(gap, C.BAND_SPACING_PERCENT, 0.001, "uniform spacing negative side")
+t.eq(C.sbusValue(C.RELEASED_PERCENT), 172, "RELEASED round-trips through the percent mapping")
+
+-- Bank boundaries are where an off-by-one hurts most: 15/16 and 30/31.
+t.eq(C.bankFor(15), 1, "button 15 is the last of bank 1")
+t.eq(C.bankFor(16), 2, "button 16 is the first of bank 2")
+t.eq(C.bankFor(30), 2, "button 30 is the last of bank 2")
+t.eq(C.bankFor(31), 3, "button 31 is the first of bank 3")
+t.eq(C.slotInBank(16), 1, "button 16 is rung 1 of its bank")
+t.eq(C.slotInBank(45), 15, "button 45 is the last rung of bank 3")
+
+-- The robot's own bank thresholds (>1200 = bank 3, >900 = bank 2, else 1)
+-- must classify what we send. 1050 was chosen over centre precisely so
+-- bank 2 sits mid-window rather than 92 counts off a boundary.
+local function bankFromWire(sbus)
+  if sbus > 1200 then return 3 elseif sbus > 900 then return 2 else return 1 end
 end
-for slot = 33, 63 do
-  local gap = math.abs(C.bandPercent(slot + 1) - C.bandPercent(slot))
-  t.near(gap, C.BAND_SPACING_PERCENT, 0.001, "uniform spacing positive side")
+for bank = 1, 3 do
+  t.eq(bankFromWire(ALT[bank]), bank, "the robot's thresholds decode bank " .. bank .. " from what we send")
+end
+t.ok(ALT[2] - 900 >= 140 and 1200 - ALT[2] >= 140,
+  "bank 2 sits mid-window, >=140 counts clear of both boundaries (got " .. (ALT[2] - 900) .. "/" .. (1200 - ALT[2]) .. ")")
+
+-- No smoothing is possible on this channel: adjacent rungs get as close as
+-- 50 counts, which is the constraint that forbids ramping.
+local tightest = math.huge
+for i = 1, #LADDER - 1 do tightest = math.min(tightest, LADDER[i + 1] - LADDER[i]) end
+t.eq(tightest, 50, "the tightest rung spacing is 50 counts (slots 6/7/8)")
+
+-- RELEASED must not be mistakable for any rung.
+for i = 1, #LADDER do
+  t.ok(math.abs(LADDER[i] - 172) >= 100, "rung " .. i .. " is well clear of RELEASED")
 end
 
--- Idle band (±8%, unchanged) never overlaps any of the 64 bands.
-for slot = 1, 64 do
-  t.ok(math.abs(C.bandPercent(slot)) > C.IDLE_BAND_HALF_PERCENT, "slot " .. slot .. " clears the idle band")
-end
+t.ok(not pcall(C.ladderPercent, 0), "button 0 rejected")
+t.ok(not pcall(C.ladderPercent, 46), "button 46 rejected -- 45 is the ceiling")
+t.ok(not pcall(C.altPercent, 46), "bank lookup rejects out-of-range buttons too")
 
 -- SBUS conversion (nominal FrSky mapping, verified on channel monitor)
 t.eq(C.sbusValue(0), 992, "idle sbus value")

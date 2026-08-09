@@ -80,6 +80,38 @@ t.eq(C.sbusValue(0), 992, "idle sbus value")
 t.eq(C.sbusValue(100), 1812, "full positive sbus value")
 t.eq(C.sbusValue(-100), 173, "full negative sbus value")
 
+-- ETHOS reads a registered source's raw value in -1024..1024 units, NOT
+-- percent (confirmed on the wire: publishing rung 13's 61.74 as a source
+-- value reached the receiver as SBUS 1041 -- 61.74/1024 of full travel --
+-- where 1498 was intended). The radio then builds the SBUS word as
+-- trunc(992 + units x 1639/2048) -- the exact factor (0.800293, not 0.8)
+-- is pinned down by the receiver log: 632.268 units arrived as 1497 (a
+-- hair under 1498), -770 as 375, and 761 as 1601 where a plain 0.8
+-- predicts 1600; only 1639/2048 fits every observation. So each published
+-- unit must be an integer near the centre of its word's unit window, and
+-- this block holds it to that: simulate the radio and require every word
+-- to land dead-on with real margin from BOTH boundaries -- no tolerance,
+-- because the robot's decoder matches these words exactly.
+local function radioWord(units)
+  local w = 992 + units * 1639 / 2048
+  return math.floor(w), w - math.floor(w)
+end
+local function checkWireWord(u, target, what)
+  t.eq(u % 1, 0, what .. " publishes integer units")
+  local word, margin = radioWord(u)
+  t.eq(word, target, what .. " lands exactly on SBUS " .. target)
+  t.ok(margin >= 0.1 and margin <= 0.9,
+    what .. " sits clear of both word boundaries (got margin " .. string.format("%.3f", margin) .. ")")
+end
+for i = 1, #LADDER do
+  checkWireWord(C.sourceUnits(C.percentFor(LADDER[i])), LADDER[i], "rung " .. i)
+end
+for b = 1, #ALT do
+  checkWireWord(C.sourceUnits(C.percentFor(ALT[b])), ALT[b], "bank " .. b)
+end
+t.eq(C.sourceUnits(C.RELEASED_PERCENT), -1024, "RELEASED clamps to full negative deflection")
+checkWireWord(C.sourceUnits(C.RELEASED_PERCENT), 172, "RELEASED")
+
 -- ---- KIND: momentary/state/proportional (protocol v2) ---------------------
 t.eq(C.KIND.MOMENTARY, "momentary", "KIND.MOMENTARY")
 t.eq(C.KIND.STATE, "state", "KIND.STATE")

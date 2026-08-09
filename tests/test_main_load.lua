@@ -87,8 +87,11 @@ os.clock = function() return fakeClock end
 -- theme constants.
 -- Protocol v3 (2026-08-06): the LADDER channel idles at RELEASED (bottom of
 -- the range), not centre -- taken from the encoder itself so these tests
--- can never assert a value the wire no longer uses.
-local RELEASED_IDLE = require("commands").RELEASED_PERCENT
+-- can never assert a value the wire no longer uses. What a source PUBLISHES
+-- is that percent converted to ETHOS's raw -1024..1024 source units (see
+-- commands.sourceUnits' test) -- these tests assert the published units, so
+-- they'd have caught percent going out unscaled.
+local RELEASED_IDLE = require("commands").sourceUnits(require("commands").RELEASED_PERCENT)
 
 local simWinW, simWinH = 784, 426
 
@@ -256,8 +259,8 @@ do
     return cmdSrc.lastValue, altSrc.lastValue
   end
 
-  local bank1 = Commands.percentFor(Commands.ALT_SBUS[1])
-  local bank2 = Commands.percentFor(Commands.ALT_SBUS[2])
+  local bank1 = Commands.sourceUnits(Commands.percentFor(Commands.ALT_SBUS[1]))
+  local bank2 = Commands.sourceUnits(Commands.percentFor(Commands.ALT_SBUS[2]))
   local ladder, alt = readWire()
   t.eq(ladder, RELEASED_IDLE, "bank test: an untouched console holds the ladder RELEASED")
   t.eq(alt, bank1, "bank test: ...and parks the bank channel on bank 1")
@@ -289,8 +292,8 @@ do
     if ladder ~= RELEASED_IDLE then asserted = true; break end
   end
   t.ok(asserted, "bank test: the rung asserts once the bank has settled")
-  t.near(ladder, Commands.ladderPercent(target.slot), 0.001,
-    "bank test: the asserted rung is this command's own ladder value")
+  t.near(ladder, Commands.sourceUnits(Commands.ladderPercent(target.slot)), 0.001,
+    "bank test: the asserted rung is this command's own ladder value, in source units")
   t.eq(alt, bank2, "bank test: the bank is still bank 2 when the rung goes out")
 end
 
@@ -1268,7 +1271,8 @@ toolDef.close(state)
 sourceDefs.DroidixCmd.wakeup(cmdSrc)
 t.eq(cmdSrc.lastValue, RELEASED_IDLE, "close() returns the ladder to RELEASED even though a pulse was live")
 sourceDefs.DroidixArg.wakeup(argSrc)
-t.eq(argSrc.lastValue, 0, "close() resets ARG to 0 even though a pulse was live")
+t.eq(argSrc.lastValue, require("commands").sourceUnits(0),
+  "close() resets ARG to idle (0%, published in source units) even though a pulse was live")
 t.ok(not state.pipe:busy(), "close() leaves the pipeline idle")
 t.eq(state.pipe:pending(), 0, "close() discards anything queued/in-flight")
 
@@ -1327,7 +1331,8 @@ do
   local chArgSrc = { lastValue = nil }
   function chArgSrc:value(x) self.lastValue = x end
   sourceDefs.DroidixArg.wakeup(chArgSrc)
-  t.eq(chArgSrc.lastValue, 0, "close-mid-hold test: close() resets ARG to 0 too")
+  t.eq(chArgSrc.lastValue, require("commands").sourceUnits(0),
+    "close-mid-hold test: close() resets ARG to idle (0%, in source units) too")
   t.ok(not chState.pipe:busy(), "close-mid-hold test: close() leaves the pipeline idle")
   t.eq(chState.pipe:pending(), 0, "close-mid-hold test: close() discards the in-flight hold")
   t.ok(chState.stateHoldId == nil, "close-mid-hold test: close() clears state.stateHoldId")
@@ -1592,7 +1597,8 @@ toolDef.wakeup(overrideState)  -- pipeline dequeues and asserts the band
 local overrideCmdSrc = { lastValue = nil }
 function overrideCmdSrc:value(x) self.lastValue = x end
 sourceDefs.DroidixCmd.wakeup(overrideCmdSrc)
-t.eq(overrideCmdSrc.lastValue, -33.5, "bandOverrides[cmd.id] overrides the computed slot band percent")
+t.eq(overrideCmdSrc.lastValue, require("commands").sourceUnits(-33.5),
+  "bandOverrides[cmd.id] overrides the computed slot band percent (published in source units)")
 toolDef.close(overrideState)  -- tidy up: return the shared `out` table to idle for any later assertions
 
 -- ---- Config-driven source resolution, part 2: proves config not constants

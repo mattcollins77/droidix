@@ -2568,7 +2568,12 @@ local function registerOutputSource(name, key, field)
     key = key,
     name = name,
     wakeup = function(source)
-      source:value(out[field])
+      -- `out` is percent; source:value() wants raw -1024..1024 units,
+      -- chosen so the radio's own units->SBUS truncation lands exactly on
+      -- the protocol word (see commands.sourceUnits/unitsFor). The debug
+      -- overlay and every other consumer keep reading `out` in percent --
+      -- this boundary is the only place the conversion happens.
+      source:value(commands.sourceUnits(out[field]))
     end,
     -- Defense-in-depth alongside the tool-level close() handler above: if
     -- ETHOS ever tears this source down independently of the owning system

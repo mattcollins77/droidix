@@ -19,8 +19,10 @@ M.SBUS_PER_PERCENT = 8.195   -- nominal FrSky mapping; verify on channel monitor
 -- ladder value against its own table and reads the bank off a couple of
 -- thresholds, so the values below are NOT ours to nudge: they are the
 -- robot's decode table, quoted exactly. Everything here is raw SBUS; the
--- radio publishes percentages, so percentFor() converts (exactly -- every
--- value below round-trips to itself through this mapping).
+-- radio's own code works in percentages, so percentFor() converts (exactly
+-- -- every value below round-trips to itself through this mapping), and
+-- main.lua rescales percent to raw ETHOS source units at the publish
+-- boundary (sourceUnits() below).
 M.SLOTS_PER_BANK = 15
 M.BANKS = 3
 M.MAX_SLOTS = M.SLOTS_PER_BANK * M.BANKS   -- 45 buttons, numbered 1..45
@@ -39,6 +41,38 @@ M.ALT_SBUS = { 172, 1050, 1811 }
 --- M.percentFor(sbus) -> the source value that lands on this raw SBUS word.
 function M.percentFor(sbus)
   return (sbus - M.SBUS_CENTER) / M.SBUS_PER_PERCENT
+end
+
+-- ETHOS reads a registered source's raw value in -1024..1024 units, not
+-- percent: publishing percent unscaled reaches the channel at 100/1024 of
+-- the intended deflection (confirmed on a receiver SBUS log -- rung 13's
+-- 61.74% arrived as SBUS 1041 where 1498 was intended). The radio then
+-- builds the SBUS word as trunc(992 + units x 1639/2048): the +-1024 unit
+-- span mapped linearly onto the 172..1811 word span, truncated. That exact
+-- factor -- 0.800293, NOT 0.8 -- is pinned down by the receiver log
+-- itself; every observation fits it and nothing else does (61.74 units ->
+-- 1041; 632.268 -> 1497, a hair under 1498; -770 -> 375; 761 -> 1601 where
+-- a plain 0.8 predicts 1600). Each target word therefore owns a
+-- 2048/1639-unit-wide window of unit values, and unitsFor() picks the
+-- integer nearest that window's CENTRE, keeping every protocol word at
+-- least a tenth of a word clear of both boundaries (the committed test
+-- block asserts that margin value by value). Everything else in this
+-- module stays in percent; main.lua applies this one conversion at the
+-- publish boundary.
+M.SBUS_PER_UNIT = 1639 / 2048
+
+--- M.unitsFor(sbus) -> the integer source value whose channel output is
+--- exactly this raw SBUS word: the integer nearest the centre of the
+--- word's unit window (aiming at word + 0.5, where truncation is safest).
+function M.unitsFor(sbus)
+  local u = math.floor((sbus - M.SBUS_CENTER + 0.5) / M.SBUS_PER_UNIT + 0.5)
+  if u > 1024 then u = 1024 elseif u < -1024 then u = -1024 end
+  return u
+end
+
+--- M.sourceUnits(percent) -> the raw value to hand source:value().
+function M.sourceUnits(percent)
+  return M.unitsFor(M.sbusValue(percent))
 end
 
 M.RELEASED_PERCENT = M.percentFor(M.RELEASED_SBUS)
